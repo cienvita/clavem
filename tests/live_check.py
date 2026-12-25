@@ -25,6 +25,7 @@ billable API calls.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import shutil
@@ -44,7 +45,11 @@ DEFAULT_KEYS = REPO / "tests" / "live-keys.yml"
 EXAMPLE_KEYS = REPO / "tests" / "live-keys.example.yml"
 
 DEFAULT_MODELS = {"anthropic": "claude-haiku-4-5", "xai": "grok-3-mini"}
-PROBE = [{"role": "user", "content": "say hi in 3 words"}]
+PROBE_TEXT = "say hi in 3 words"
+PROBE = [{"role": "user", "content": PROBE_TEXT}]
+
+# (input, output, cache_read) as clavem should record them.
+Usage = tuple[int, int, int]
 
 
 @dataclass
@@ -59,6 +64,9 @@ class Target:
     body: dict
     metered: bool
     client_headers: dict = field(default_factory=dict)
+    # Set where the provider also serves the Responses API.
+    responses_path: str = ""
+    responses_body: dict = field(default_factory=dict)
 
 
 def build_targets(
@@ -116,6 +124,12 @@ def build_targets(
                 body={"model": model_for("xai", entry), "max_tokens": 16, "messages": PROBE},
                 metered=True,
                 client_headers={"authorization": "Bearer placeholder"},
+                responses_path="/v1/responses",
+                responses_body={
+                    "model": model_for("xai", entry),
+                    "max_output_tokens": 16,
+                    "input": PROBE_TEXT,
+                },
             )
         )
 
@@ -143,6 +157,14 @@ def build_targets(
                     },
                     metered=True,
                     client_headers={"api-key": "placeholder"},
+                    responses_path="/openai/v1/responses",
+                    responses_body={
+                        "model": entry["deployment"],
+                        # Room to finish: a reasoning deployment cut short
+                        # reports no output tokens at all.
+                        "max_output_tokens": 512,
+                        "input": PROBE_TEXT,
+                    },
                 )
             )
 
@@ -219,6 +241,12 @@ def wait_ready(base: str, proc: subprocess.Popen | None, timeout: float) -> None
 class Results:
     def __init__(self) -> None:
         self.rows: list[tuple[str, str, str]] = []
+        # Per provider, in request order: what each metered request should
+        # have been recorded as. None where the client was not shown usage.
+        self.expected: dict[str, list[tuple[str, Usage | None]]] = {}
+
+    def expect(self, provider: str, label: str, usage: Usage | None) -> None:
+        self.expected.setdefault(provider, []).append((label, usage))
 
     def add(self, status: str, name: str, detail: str = "") -> None:
         self.rows.append((status, name, detail))
@@ -266,7 +294,35 @@ def check_forward(base: str, t: Target, r: Results) -> bool:
         return False
 
     r.add("PASS", f"{t.name} forward", f"200, {summarize(resp)}")
+    r.expect(t.name, "forward", body_usage(resp, "anthropic" if t.kind == "anthropic" else "chat"))
     return True
+
+
+def expected_usage(u: dict, dialect: str) -> Usage:
+    """What clavem should record for a usage object the client received."""
+    if dialect == "anthropic":
+        return (
+            u.get("input_tokens", 0),
+            u.get("output_tokens", 0),
+            u.get("cache_read_input_tokens") or 0,
+        )
+    if dialect == "chat":
+        prompt = u.get("prompt_tokens", 0)
+        cached = min((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0, prompt)
+        # Some providers count reasoning tokens outside completion_tokens.
+        out = max(u.get("completion_tokens", 0), u.get("total_tokens", 0) - prompt)
+        return (prompt - cached, out, cached)
+    inp = u.get("input_tokens", 0)
+    cached = min((u.get("input_tokens_details") or {}).get("cached_tokens") or 0, inp)
+    return (inp - cached, u.get("output_tokens", 0), cached)
+
+
+def body_usage(resp: httpx.Response, dialect: str) -> Usage | None:
+    try:
+        usage = resp.json().get("usage")
+    except ValueError:
+        return None
+    return expected_usage(usage, dialect) if isinstance(usage, dict) else None
 
 
 def error_type(resp: httpx.Response) -> str:
@@ -312,63 +368,187 @@ def check_stream(base: str, t: Target, r: Results) -> None:
                 resp.read()
                 r.add("PASS", f"{t.name} stream", f"routed, upstream {resp.status_code}")
                 return
-            events = [ln[6:].strip() for ln in resp.iter_lines() if ln.startswith("event:")]
+            events = list(sse_events(resp))
     except httpx.HTTPError as e:
         r.add("FAIL", f"{t.name} stream", f"{type(e).__name__}: {e}")
         return
 
-    if "message_stop" in events or "message_delta" in events:
-        r.add("PASS", f"{t.name} stream", f"{len(events)} sse events")
+    names = [name for name, _ in events]
+    if "message_stop" not in names and "message_delta" not in names:
+        r.add("FAIL", f"{t.name} stream", f"unexpected events: {names[:5]}")
+        return
+    usage: dict = {}
+    for name, data in events:
+        if name == "message_start":
+            usage.update(data.get("message", {}).get("usage") or {})
+        elif name == "message_delta":
+            usage.update(data.get("usage") or {})
+    r.add("PASS", f"{t.name} stream", f"{len(events)} sse events")
+    r.expect(t.name, "stream", expected_usage(usage, "anthropic"))
+
+
+def sse_events(resp: httpx.Response):
+    """Yields (event name, parsed data) per SSE event; data is the raw
+    string where it is not JSON, as with the [DONE] marker."""
+    name, data = "", None
+    for line in resp.iter_lines():
+        if line.startswith("event:"):
+            name = line[6:].strip()
+        elif line.startswith("data:"):
+            raw = line[5:].strip()
+            try:
+                data = json.loads(raw)
+            except ValueError:
+                data = raw
+        elif not line and data is not None:
+            yield name, data
+            name, data = "", None
+    if data is not None:
+        yield name, data
+
+
+def check_chat_stream(base: str, t: Target, r: Results, ask_usage: bool) -> None:
+    """A Chat Completions stream. Without `include_usage` the client must not
+    be sent the usage chunk the gateway asked for on its own account."""
+    label = "stream with usage" if ask_usage else "stream"
+    body = dict(t.body, stream=True)
+    if ask_usage:
+        body["stream_options"] = {"include_usage": True}
+    headers = {"content-type": "application/json", **t.client_headers}
+    try:
+        with httpx.stream(
+            "POST", f"{base}/{t.name}{t.path}", json=body, headers=headers, timeout=90.0
+        ) as resp:
+            if resp.status_code != 200:
+                resp.read()
+                r.add("PASS", f"{t.name} {label}", f"routed, upstream {resp.status_code}: {upstream_msg(resp)}")
+                return
+            events = [data for _, data in sse_events(resp)]
+    except httpx.HTTPError as e:
+        r.add("FAIL", f"{t.name} {label}", f"{type(e).__name__}: {e}")
+        return
+
+    chunks = [e for e in events if isinstance(e, dict)]
+    usage_only = [c for c in chunks if not c.get("choices") and isinstance(c.get("usage"), dict)]
+    with_usage = [c["usage"] for c in chunks if isinstance(c.get("usage"), dict)]
+    if "[DONE]" not in events:
+        r.add("FAIL", f"{t.name} {label}", f"no [DONE] after {len(chunks)} chunks")
+    elif not ask_usage and usage_only:
+        r.add("FAIL", f"{t.name} {label}", "client received a usage chunk it did not ask for")
+    elif ask_usage and not with_usage:
+        r.add("FAIL", f"{t.name} {label}", "client asked for usage and received none")
     else:
-        r.add("FAIL", f"{t.name} stream", f"unexpected events: {events[:5]}")
+        r.add("PASS", f"{t.name} {label}", f"{len(chunks)} chunks, {len(with_usage)} with usage")
+    r.expect(t.name, label, expected_usage(with_usage[-1], "chat") if with_usage else None)
+
+
+RESPONSE_END = ("response.completed", "response.incomplete", "response.failed")
+
+
+def check_responses(base: str, t: Target, r: Results, stream: bool) -> None:
+    label = "responses stream" if stream else "responses"
+    body = dict(t.responses_body, stream=True) if stream else t.responses_body
+    headers = {"content-type": "application/json", **t.client_headers}
+    url = f"{base}/{t.name}{t.responses_path}"
+    try:
+        if not stream:
+            resp = httpx.post(url, json=body, headers=headers, timeout=90.0)
+            if resp.status_code != 200:
+                r.add("PASS", f"{t.name} {label}", f"routed, upstream {resp.status_code}: {upstream_msg(resp)}")
+                return
+            usage = body_usage(resp, "responses")
+            r.add("PASS" if usage else "FAIL", f"{t.name} {label}", f"200, usage {usage}")
+            r.expect(t.name, label, usage)
+            return
+        with httpx.stream("POST", url, json=body, headers=headers, timeout=90.0) as resp:
+            if resp.status_code != 200:
+                resp.read()
+                r.add("PASS", f"{t.name} {label}", f"routed, upstream {resp.status_code}: {upstream_msg(resp)}")
+                return
+            events = list(sse_events(resp))
+    except httpx.HTTPError as e:
+        r.add("FAIL", f"{t.name} {label}", f"{type(e).__name__}: {e}")
+        return
+
+    last = next(
+        (d for _, d in reversed(events) if isinstance(d, dict) and d.get("type") in RESPONSE_END),
+        None,
+    )
+    usage = (last or {}).get("response", {}).get("usage")
+    if last is None:
+        r.add("FAIL", f"{t.name} {label}", f"no final event in {len(events)} events")
+        return
+    r.add("PASS", f"{t.name} {label}", f"{len(events)} sse events, ended {last['type']}")
+    r.expect(t.name, label, expected_usage(usage, "responses") if isinstance(usage, dict) else None)
 
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 METER_LINE = re.compile(
     r"\[(?P<provider>[A-Za-z0-9_-]+)/(?P<model>[^\]\s]+)\] in=(?P<in>\d+) out=(?P<out>\d+)"
+    r" cache_create=\d+ cache_read=(?P<cache_read>\d+)(?P<partial> partial)? \|"
 )
 
 
-def check_metering(
-    log: str | None, targets: list[Target], answered: dict[str, bool], r: Results
-) -> None:
+def check_metering(log: str | None, targets: list[Target], r: Results) -> None:
+    """Every metered request must appear in the gateway log, in order, as a
+    complete record equal to the usage the client was shown."""
     if log is None:
         for t in targets:
             r.add("SKIP", f"{t.name} metering", "no gateway log to read; pass --log")
         return
 
-    metered: dict[str, list[tuple[str, int, int]]] = {}
+    metered: dict[str, list[tuple[str, Usage, bool]]] = {}
     for m in METER_LINE.finditer(ANSI.sub("", log)):
-        metered.setdefault(m.group("provider"), []).append(
-            (m.group("model"), int(m.group("in")), int(m.group("out")))
-        )
+        metered.setdefault(m.group("provider"), []).append((
+            m.group("model"),
+            (int(m.group("in")), int(m.group("out")), int(m.group("cache_read"))),
+            m.group("partial") is not None,
+        ))
 
     for t in targets:
-        if not answered.get(t.name):
+        expected = r.expected.get(t.name, [])
+        if not expected:
             r.add("SKIP", f"{t.name} metering", "no successful upstream call to meter")
             continue
         seen = metered.get(t.name, [])
-        if t.metered and not seen:
-            r.add("FAIL", f"{t.name} metering", "no usage recorded")
-        elif t.metered:
-            # An attached gateway's log may hold earlier runs too, so show
-            # the most recent few and say how many there were.
-            shown = ", ".join(f"{m} in={i} out={o}" for m, i, o in seen[-2:])
-            extra = f" ({len(seen)} recorded)" if len(seen) > 2 else ""
-            r.add("PASS", f"{t.name} metering", shown + extra)
-        elif seen:
-            r.add("FAIL", f"{t.name} metering", f"metered but this kind has no sniffer: {seen}")
-        else:
-            r.add("PASS", f"{t.name} metering", "not metered yet, as expected")
+        if not t.metered:
+            if seen:
+                r.add("FAIL", f"{t.name} metering", f"metered but this kind has no sniffer: {seen}")
+            else:
+                r.add("PASS", f"{t.name} metering", "not metered, as expected")
+            continue
+        if len(seen) < len(expected):
+            r.add("FAIL", f"{t.name} metering", f"{len(seen)} recorded for {len(expected)} requests")
+            continue
+        # An attached gateway's log may hold earlier runs; ours are the last.
+        for (label, want), (model, got, partial) in zip(expected, seen[-len(expected):]):
+            name = f"{t.name} metering: {label}"
+            detail = f"{model} in={got[0]} out={got[1]} cache_read={got[2]}"
+            if partial:
+                r.add("FAIL", name, f"{detail}, recorded as partial")
+            elif want is None and got[0] > 0:
+                r.add("PASS", name, f"{detail} (usage not shown to the client)")
+            elif want is None:
+                r.add("FAIL", name, f"{detail}, no input tokens recorded")
+            elif want == got:
+                r.add("PASS", name, detail)
+            else:
+                r.add("FAIL", name, f"{detail}, client saw in={want[0]} out={want[1]} cache_read={want[2]}")
 
 
-def run_checks(base: str, targets: list[Target], r: Results) -> dict[str, bool]:
+def run_checks(base: str, targets: list[Target], r: Results) -> None:
     check_unknown_provider(base, r)
-    answered = {t.name: check_forward(base, t, r) for t in targets}
     for t in targets:
+        if not check_forward(base, t, r):
+            continue
         if t.kind == "anthropic":
             check_stream(base, t, r)
-    return answered
+        else:
+            check_chat_stream(base, t, r, ask_usage=False)
+            check_chat_stream(base, t, r, ask_usage=True)
+        if t.responses_path:
+            check_responses(base, t, r, stream=False)
+            check_responses(base, t, r, stream=True)
 
 
 def main() -> int:
@@ -430,10 +610,10 @@ def main() -> int:
             wait_ready(base, None, timeout=5.0)
             print(f"checking gateway at {base}, providers: "
                   f"{', '.join(t.name for t in targets)}\n", flush=True)
-            answered = run_checks(base, targets, r)
+            run_checks(base, targets, r)
             if args.log:
                 log = args.log.read_text(encoding="utf-8", errors="replace")
-            check_metering(log, targets, answered, r)
+            check_metering(log, targets, r)
         except Exception as e:  # noqa: BLE001 - report and fail, never mask
             r.add("FAIL", "harness", f"{type(e).__name__}: {e}")
         failed = r.failed()
@@ -458,7 +638,7 @@ def main() -> int:
                 wait_ready(base, proc, timeout=20.0)
                 print(f"gateway {binary.name} on {base}, providers: "
                       f"{', '.join(t.name for t in targets)}\n", flush=True)
-                answered = run_checks(base, targets, r)
+                run_checks(base, targets, r)
             finally:
                 proc.terminate()
                 try:
@@ -467,7 +647,7 @@ def main() -> int:
                     proc.kill()
 
         log = logfile.read_text(encoding="utf-8", errors="replace")
-        check_metering(log, targets, answered, r)
+        check_metering(log, targets, r)
     except Exception as e:  # noqa: BLE001 - report and fail, never mask
         r.add("FAIL", "harness", f"{type(e).__name__}: {e}")
     finally:
