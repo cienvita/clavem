@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::provider::Kind;
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:4567";
+pub const DEFAULT_CREDENTIAL: &str = "default";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -17,6 +18,14 @@ pub struct Config {
     /// One entry per `[[provider]]` block.
     #[serde(default, rename = "provider")]
     pub providers: Vec<ProviderConfig>,
+}
+
+/// One upstream credential of a provider.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CredentialConfig {
+    pub name: String,
+    pub key_file: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,7 +44,25 @@ pub struct ProviderConfig {
     pub name: String,
     pub kind: Kind,
     pub base_url: String,
-    pub key_file: PathBuf,
+    /// Shorthand for a single credential named `default`.
+    pub key_file: Option<PathBuf>,
+    #[serde(default, rename = "credential")]
+    pub credentials: Vec<CredentialConfig>,
+}
+
+impl ProviderConfig {
+    /// `key_file`, if given, as the `default` credential, then the
+    /// `[[provider.credential]]` entries.
+    pub fn all_credentials(&self) -> Vec<(String, PathBuf)> {
+        let mut out = Vec::new();
+        if let Some(k) = &self.key_file {
+            out.push((DEFAULT_CREDENTIAL.to_string(), k.clone()));
+        }
+        for c in &self.credentials {
+            out.push((c.name.clone(), c.key_file.clone()));
+        }
+        out
+    }
 }
 
 impl Default for Server {
@@ -64,7 +91,10 @@ impl Config {
         config.validate()?;
         for p in &mut config.providers {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
-            p.key_file = expand_tilde(&p.key_file);
+            p.key_file = p.key_file.as_deref().map(expand_tilde);
+            for c in &mut p.credentials {
+                c.key_file = expand_tilde(&c.key_file);
+            }
         }
         Ok(config)
     }
@@ -97,6 +127,25 @@ impl Config {
                     p.name,
                     p.base_url
                 );
+            }
+            let creds = p.all_credentials();
+            if creds.is_empty() {
+                bail!(
+                    "provider {:?}: needs key_file or at least one [[provider.credential]]",
+                    p.name
+                );
+            }
+            let mut seen_cred = HashSet::new();
+            for (name, _) in &creds {
+                if !is_path_segment(name) {
+                    bail!(
+                        "provider {:?}: credential name {name:?} must be letters, digits, '-' and '_'",
+                        p.name
+                    );
+                }
+                if !seen_cred.insert(name.as_str()) {
+                    bail!("provider {:?}: duplicate credential {name:?}", p.name);
+                }
             }
         }
         Ok(())
@@ -207,14 +256,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_name_with_leading_underscore() {
-        let err = Config::parse(&SAMPLE.replace("name = \"anthropic\"", "name = \"_clavem\""))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("reserved"), "{err}");
-    }
-
-    #[test]
     fn rejects_base_url_without_scheme() {
         let err = Config::parse(&SAMPLE.replace("https://api.anthropic.com/", "api.anthropic.com"))
             .unwrap_err()
@@ -228,6 +269,68 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("openai"), "{err}");
+    }
+
+    #[test]
+    fn key_file_is_the_default_credential_and_more_can_be_added() {
+        let c = Config::parse(&SAMPLE.replace(
+            "key_file = \"/keys/anthropic.key\"",
+            "key_file = \"/keys/anthropic.key\"\n[[provider.credential]]\nname = \"research\"\nkey_file = \"/keys/r.key\"",
+        ))
+        .unwrap();
+        let names: Vec<_> = c.providers[0]
+            .all_credentials()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(names, ["default", "research"]);
+    }
+
+    #[test]
+    fn credentials_only_is_fine() {
+        let c = Config::parse(
+            r#"
+            [[provider]]
+            name = "anthropic"
+            kind = "anthropic"
+            base_url = "https://api.anthropic.com"
+            [[provider.credential]]
+            name = "a"
+            key_file = "/k/a"
+            [[provider.credential]]
+            name = "b"
+            key_file = "/k/b"
+        "#,
+        )
+        .unwrap();
+        assert_eq!(c.providers[0].all_credentials().len(), 2);
+    }
+
+    #[test]
+    fn rejects_provider_without_credentials() {
+        let err = Config::parse(&SAMPLE.replace("key_file = \"/keys/azure-eu.key\"", ""))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("needs key_file"), "{err}");
+    }
+
+    #[test]
+    fn rejects_duplicate_credential() {
+        let err = Config::parse(&SAMPLE.replace(
+            "key_file = \"/keys/anthropic.key\"",
+            "key_file = \"/keys/anthropic.key\"\n[[provider.credential]]\nname = \"default\"\nkey_file = \"/k\"",
+        ))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("duplicate credential"), "{err}");
+    }
+
+    #[test]
+    fn rejects_reserved_provider_name() {
+        let err = Config::parse(&SAMPLE.replace("name = \"anthropic\"", "name = \"_clavem\""))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("reserved"), "{err}");
     }
 
     #[test]
