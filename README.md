@@ -64,6 +64,20 @@ that handles that is not written yet.
 clavem does not authenticate its clients. Bind it to localhost, or put it
 behind a reverse proxy that does.
 
+## Embedding
+
+clavem is also a library. A program that wants to decide who may call,
+which upstream credential a request uses, or what happens to the usage
+figures implements `clavem::hooks::Hooks` and passes it to
+`AppState::with_hooks`. The hooks run before the request body is read,
+after it is buffered, on the response headers, and once per metered
+response. `tests/hooks.rs` is a small worked example. The interface is
+not stable yet.
+
+A provider can hold several credentials, as `[[provider.credential]]`
+blocks; `clavem.example.toml` shows the shape. The `clavem` binary always
+uses the one named `default`.
+
 ## Tests
 
 ```sh

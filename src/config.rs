@@ -86,8 +86,40 @@ impl Config {
         Config::parse(&text).with_context(|| format!("parsing config {}", path.display()))
     }
 
+    /// Like `load`, for a program that keeps settings of its own in the
+    /// same file. See `parse_with_extra`.
+    pub fn load_with_extra(path: &Path) -> Result<(Config, toml::Table)> {
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading config {}", path.display()))?;
+        Config::parse_with_extra(&text)
+            .with_context(|| format!("parsing config {}", path.display()))
+    }
+
+    /// Strict: any top-level key clavem does not know is an error.
     pub fn parse(text: &str) -> Result<Config> {
-        let mut config: Config = toml::from_str(text)?;
+        let (config, extra) = Config::parse_with_extra(text)?;
+        if let Some(key) = extra.keys().next() {
+            bail!("unknown field `{key}`, expected `server` or `provider`");
+        }
+        Ok(config)
+    }
+
+    /// Parses clavem's own top-level keys strictly and returns every other
+    /// top-level key untouched, for the caller to interpret or reject.
+    pub fn parse_with_extra(text: &str) -> Result<(Config, toml::Table)> {
+        let mut extra: toml::Table = toml::from_str(text)?;
+        let mut own = toml::Table::new();
+        for key in ["server", "provider"] {
+            if let Some(v) = extra.remove(key) {
+                own.insert(key.to_string(), v);
+            }
+        }
+        let config = Config::from_table(own)?;
+        Ok((config, extra))
+    }
+
+    fn from_table(table: toml::Table) -> Result<Config> {
+        let mut config: Config = toml::Value::Table(table).try_into()?;
         config.validate()?;
         for p in &mut config.providers {
             p.base_url = p.base_url.trim_end_matches('/').to_string();
@@ -331,6 +363,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("reserved"), "{err}");
+    }
+
+    #[test]
+    fn extra_top_level_tables_are_returned_not_rejected() {
+        let text = format!("{SAMPLE}\n[other]\nanswer = 42\n");
+        let (c, extra) = Config::parse_with_extra(&text).unwrap();
+        assert_eq!(c.providers.len(), 2);
+        assert_eq!(extra["other"]["answer"].as_integer(), Some(42));
+        // The strict entry point still refuses it.
+        let err = Config::parse(&text).unwrap_err().to_string();
+        assert!(err.contains("unknown field `other`"), "{err}");
+    }
+
+    #[test]
+    fn extra_does_not_loosen_clavems_own_tables() {
+        let text = SAMPLE.replace("[server]", "[server]\n        bogus = 1");
+        let err = Config::parse_with_extra(&text).unwrap_err().to_string();
+        assert!(err.contains("unknown field"), "{err}");
     }
 
     #[test]

@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use clap::Parser;
-use tracing::{info, warn};
+use tracing::info;
 
 use clavem::config::{Config, expand_tilde};
 use clavem::provider::Registry;
 use clavem::proxy::{AppState, app};
+use clavem::signal::shutdown;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "AI API gateway with token accounting")]
@@ -53,27 +54,4 @@ async fn main() -> Result<()> {
 
     state.totals.lock().unwrap().print();
     Ok(())
-}
-
-/// Ctrl-C, or SIGTERM from systemd or docker.
-async fn shutdown() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(e) => {
-                warn!("cannot listen for SIGTERM, only Ctrl-C shuts down cleanly: {e}");
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = tokio::signal::ctrl_c().await;
-    info!("shutting down");
 }
