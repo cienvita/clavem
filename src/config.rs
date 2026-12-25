@@ -85,6 +85,12 @@ impl Config {
             if !seen.insert(p.name.as_str()) {
                 bail!("duplicate provider name {:?}", p.name);
             }
+            if p.name.starts_with('_') {
+                bail!(
+                    "provider name {:?}: a leading '_' is reserved for clavem",
+                    p.name
+                );
+            }
             if !p.base_url.starts_with("http://") && !p.base_url.starts_with("https://") {
                 bail!(
                     "provider {:?}: base_url must start with http:// or https://, got {:?}",
@@ -198,6 +204,14 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("must be non-empty"), "{err}");
+    }
+
+    #[test]
+    fn rejects_name_with_leading_underscore() {
+        let err = Config::parse(&SAMPLE.replace("name = \"anthropic\"", "name = \"_clavem\""))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("reserved"), "{err}");
     }
 
     #[test]

@@ -127,6 +127,25 @@ impl std::fmt::Debug for Provider {
     }
 }
 
+/// Rejects paths that an HTTP client or upstream server might normalise
+/// into a different path than the one clavem routed: dot segments,
+/// encoded slashes and backslashes, empty segments.
+pub fn path_is_canonical(path: &str) -> bool {
+    if path.is_empty() {
+        return true;
+    }
+    path.split('/').all(|seg| {
+        let lower = seg.to_ascii_lowercase();
+        let decoded_dots = lower.replace("%2e", ".");
+        !seg.is_empty()
+            && decoded_dots != "."
+            && decoded_dots != ".."
+            && !lower.contains("%2f")
+            && !lower.contains("%5c")
+            && !seg.contains('\\')
+    })
+}
+
 pub fn strip_response_headers(headers: &mut HeaderMap) {
     for name in DROP_RESPONSE_HEADERS {
         headers.remove(*name);
@@ -300,5 +319,30 @@ mod tests {
         assert_eq!(get(&out, "api-key").as_deref(), Some("azure-real"));
         // The client's placeholder bearer must not reach Azure.
         assert!(out.get("authorization").is_none());
+    }
+
+    #[test]
+    fn non_canonical_paths_are_refused() {
+        for bad in [
+            "v1/models/../agents",
+            "v1/models/%2e%2e/agents",
+            "v1/models/.%2E/agents",
+            "v1/models/./x",
+            "v1/models%2fagents",
+            "v1/models%5Cagents",
+            "v1//messages",
+            "v1/messages/",
+            "v1\\messages",
+        ] {
+            assert!(!path_is_canonical(bad), "{bad}");
+        }
+        for good in [
+            "",
+            "v1/messages",
+            "v1/models/claude-haiku-4-5",
+            "v1/messages/count_tokens",
+        ] {
+            assert!(path_is_canonical(good), "{good}");
+        }
     }
 }

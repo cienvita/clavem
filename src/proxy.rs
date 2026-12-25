@@ -11,7 +11,7 @@ use futures_util::StreamExt;
 use http::StatusCode;
 use tracing::{error, info};
 
-use crate::provider::{Kind, Provider, Registry, strip_response_headers};
+use crate::provider::{Kind, Provider, Registry, path_is_canonical, strip_response_headers};
 use crate::usage::{Sniffer, Tokens, Totals};
 
 /// Cap on a buffered client request body. Bodies are read whole because
@@ -43,8 +43,13 @@ async fn forward(State(state): State<Arc<AppState>>, req: Request) -> Response {
     match do_forward(state, req).await {
         Ok(resp) => resp,
         Err(e) => {
+            // The detail can name internal upstream hosts; it stays in the log.
             error!("forward error: {e:#}");
-            error_response(StatusCode::BAD_GATEWAY, "upstream_error", &format!("{e:#}"))
+            error_response(
+                StatusCode::BAD_GATEWAY,
+                "api_error",
+                "clavem could not complete the upstream request",
+            )
         }
     }
 }
@@ -69,6 +74,13 @@ async fn do_forward(state: Arc<AppState>, req: Request) -> Result<Response> {
             ),
         ));
     };
+    if !path_is_canonical(&rest) {
+        return Ok(error_response(
+            StatusCode::BAD_REQUEST,
+            "invalid_request_error",
+            "path contains empty, dot or encoded-separator segments",
+        ));
+    }
 
     let url = provider.upstream_url(&rest, parts.uri.query());
     info!("{} {path} -> {url}", parts.method);
@@ -78,7 +90,7 @@ async fn do_forward(state: Arc<AppState>, req: Request) -> Result<Response> {
         Err(e) => {
             return Ok(error_response(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                "invalid_request",
+                "request_too_large",
                 &format!("reading request body: {e}"),
             ));
         }
@@ -175,8 +187,10 @@ fn report_request(provider: &str, model: &str, t: &Tokens, grand: &Tokens) {
     );
 }
 
-fn error_response(status: StatusCode, kind: &str, message: &str) -> Response {
+/// Anthropic's error envelope, which Anthropic SDKs parse.
+pub fn error_response(status: StatusCode, kind: &str, message: &str) -> Response {
     let body = serde_json::json!({
+        "type": "error",
         "error": { "type": kind, "message": message }
     });
     Response::builder()

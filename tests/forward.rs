@@ -246,3 +246,18 @@ async fn client_disconnect_mid_stream_is_still_metered() {
         vec![("anthropic/claude-haiku-4-5".to_string(), 70, 1)]
     );
 }
+
+#[tokio::test]
+async fn non_canonical_paths_are_rejected_before_any_upstream_call() {
+    let h = Harness::start().await;
+    let resp = h
+        .client
+        .get(format!("{}/anthropic/v1/models%2fagents", h.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    let got: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
+    assert_eq!(got["type"], "error");
+    assert_eq!(got["error"]["type"], "invalid_request_error");
+}
