@@ -5,6 +5,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "AI API gateway that forwards to upstream providers and records token usage."
 repository = "https://github.com/cienvita/clavem"
+publish = false
 
 [dependencies]
 anyhow = "1"
