@@ -5,7 +5,7 @@ listen = "127.0.0.1:4567"
 
 # Each [[provider]] block is one instance. `name` is the path prefix
 # clients use; the rest of the path is forwarded to base_url verbatim.
-# `kind` picks the wire dialect: anthropic, xai, azure.
+# `kind` picks the wire dialect: anthropic, xai, azure, bedrock.
 
 [[provider]]
 name = "anthropic"
@@ -28,6 +28,13 @@ key_file = "~/.config/clavem/azure-eu.key"
 # Streaming Chat Completions requests get stream_options.include_usage
 # added so they can be metered. Uncomment for an upstream that rejects it.
 # stream_usage = false
+
+# Bedrock endpoints are per-region. The key is a Bedrock API key.
+[[provider]]
+name = "bedrock"
+kind = "bedrock"
+base_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
+key_file = "~/.config/clavem/bedrock.key"
 
 # A provider can hold more than one credential. `key_file` above is
 # shorthand for one named "default", which is the one used unless an

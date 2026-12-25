@@ -17,6 +17,8 @@ pub enum Kind {
     Anthropic,
     Xai,
     Azure,
+    /// Amazon Bedrock, with a Bedrock API key.
+    Bedrock,
 }
 
 impl Kind {
@@ -25,6 +27,7 @@ impl Kind {
             Kind::Anthropic => "anthropic",
             Kind::Xai => "xai",
             Kind::Azure => "azure",
+            Kind::Bedrock => "bedrock",
         }
     }
 }
@@ -95,7 +98,7 @@ impl Provider {
         for (cred, api_key) in creds {
             let raw = match kind {
                 Kind::Anthropic | Kind::Azure => api_key.to_string(),
-                Kind::Xai => format!("Bearer {api_key}"),
+                Kind::Xai | Kind::Bedrock => format!("Bearer {api_key}"),
             };
             let mut value = HeaderValue::from_str(&raw).with_context(|| {
                 format!(
@@ -118,7 +121,7 @@ impl Provider {
     fn auth_header(&self) -> HeaderName {
         HeaderName::from_static(match self.kind {
             Kind::Anthropic => "x-api-key",
-            Kind::Xai => "authorization",
+            Kind::Xai | Kind::Bedrock => "authorization",
             Kind::Azure => "api-key",
         })
     }

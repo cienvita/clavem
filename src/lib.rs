@@ -1,3 +1,4 @@
+pub mod bedrock;
 pub mod config;
 pub mod hooks;
 pub mod openai;

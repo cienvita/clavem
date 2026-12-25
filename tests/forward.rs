@@ -123,6 +123,33 @@ async fn responses() -> Response {
         .unwrap()
 }
 
+/// Bedrock: an event stream captured from the real service, and an
+/// InvokeModel answer whose usage is in headers. Both refuse anything
+/// but the bearer key the gateway is meant to send.
+async fn bedrock(req: Request) -> Response {
+    if req.headers().get("authorization").map(|v| v.as_bytes()) != Some(b"Bearer bedrock-real") {
+        return Response::builder()
+            .status(403)
+            .body(axum::body::Body::empty())
+            .unwrap();
+    }
+    if req.uri().path().ends_with("/converse-stream") {
+        return Response::builder()
+            .header("content-type", "application/vnd.amazon.eventstream")
+            .header("x-amzn-requestid", "req-bedrock-1")
+            .body(axum::body::Body::from(
+                &include_bytes!("data/bedrock-converse-stream.bin")[..],
+            ))
+            .unwrap();
+    }
+    Response::builder()
+        .header("content-type", "application/json")
+        .header("x-amzn-bedrock-input-token-count", "14")
+        .header("x-amzn-bedrock-output-token-count", "6")
+        .body(axum::body::Body::from("{}"))
+        .unwrap()
+}
+
 async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -149,6 +176,7 @@ impl Harness {
                 .route("/v1/meter/chat/completions", axum::routing::post(chat))
                 .route("/v1/quiet/chat/completions", axum::routing::post(chat))
                 .route("/openai/v1/responses", axum::routing::post(responses))
+                .route("/model/{id}/{op}", axum::routing::post(bedrock))
                 .fallback(any(echo)),
         )
         .await;
@@ -157,6 +185,7 @@ impl Harness {
             Provider::new("anthropic", Kind::Anthropic, &upstream, "sk-ant-real").unwrap(),
             Provider::new("xai", Kind::Xai, &upstream, "xai-real").unwrap(),
             Provider::new("azure-eu", Kind::Azure, &upstream, "azure-real").unwrap(),
+            Provider::new("bedrock", Kind::Bedrock, &upstream, "bedrock-real").unwrap(),
             {
                 let mut quiet = Provider::new("quiet", Kind::Xai, &upstream, "xai-real").unwrap();
                 quiet.stream_usage = false;
@@ -410,4 +439,45 @@ async fn non_canonical_paths_are_rejected_before_any_upstream_call() {
     let got: Value = serde_json::from_str(&resp.text().await.unwrap()).unwrap();
     assert_eq!(got["type"], "error");
     assert_eq!(got["error"]["type"], "invalid_request_error");
+}
+
+#[tokio::test]
+async fn meters_a_bedrock_event_stream_under_the_model_in_the_path() {
+    let h = Harness::start().await;
+    let resp = h
+        .client
+        .post(format!(
+            "{}/bedrock/model/us.amazon.nova-micro-v1%3A0/converse-stream",
+            h.base
+        ))
+        .header("authorization", "AWS4-HMAC-SHA256 Credential=client")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    // The binary stream reaches the client byte for byte.
+    assert_eq!(
+        &resp.bytes().await.unwrap()[..],
+        &include_bytes!("data/bedrock-converse-stream.bin")[..]
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.totals().is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        h.totals(),
+        vec![("bedrock/us.amazon.nova-micro-v1:0".to_string(), 6, 4)]
+    );
+}
+
+#[tokio::test]
+async fn meters_bedrock_invoke_from_its_headers() {
+    let h = Harness::start().await;
+    let (status, _) = h.post("/bedrock/model/some.model-v1:0/invoke", "{}").await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        h.totals(),
+        vec![("bedrock/some.model-v1:0".to_string(), 14, 6)]
+    );
 }

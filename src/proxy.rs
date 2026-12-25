@@ -9,9 +9,10 @@ use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::any;
 use futures_util::StreamExt;
-use http::{Method, StatusCode};
+use http::{HeaderMap, Method, StatusCode};
 use tracing::{error, info};
 
+use crate::bedrock::{self, BedrockSniffer};
 use crate::hooks::{Hooks, NoHooks, RequestHead, UsageRecord};
 use crate::openai::{ChatSniffer, ResponsesSniffer, UsageChunk, prepare_chat_body};
 use crate::provider::{Kind, Provider, Registry, path_is_canonical, strip_response_headers};
@@ -161,9 +162,10 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let request_id = upstream
-        .headers()
-        .get("request-id")
+    // Each provider has its own name for this header.
+    let request_id = ["request-id", "x-request-id", "x-amzn-requestid"]
+        .iter()
+        .find_map(|name| upstream.headers().get(*name))
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
 
@@ -179,14 +181,15 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
     // tokens were still generated and billed upstream, so they are still
     // recorded.
     let mut guard = RecordOnDrop {
-        sniff: meter_for(dialect, status, &content_type, usage_chunk),
+        sniff: meter_for(dialect, &rest, status, upstream.headers(), usage_chunk),
         state: state.clone(),
         ctx: Some(ctx),
         provider: provider.clone(),
         credential,
         path: rest,
         status,
-        stream: content_type.contains("text/event-stream"),
+        stream: content_type.contains("text/event-stream")
+            || content_type.contains("vnd.amazon.eventstream"),
         request_id,
         started,
     };
@@ -264,6 +267,7 @@ enum Dialect {
     Anthropic,
     Chat,
     Responses,
+    Bedrock(bedrock::Api),
 }
 
 impl Dialect {
@@ -282,7 +286,14 @@ impl Dialect {
                     None
                 }
             }
-            Kind::Xai | Kind::Azure => None,
+            // Bedrock's own APIs, and the Chat Completions API it also
+            // serves under `openai/v1`.
+            Kind::Bedrock if method == Method::POST => match bedrock::route(path) {
+                Some((api, _)) => Some(Dialect::Bedrock(api)),
+                None if path.ends_with("chat/completions") => Some(Dialect::Chat),
+                None => None,
+            },
+            Kind::Xai | Kind::Azure | Kind::Bedrock => None,
         }
     }
 }
@@ -292,6 +303,7 @@ enum Meter {
     Anthropic(Sniffer),
     Chat(ChatSniffer),
     Responses(ResponsesSniffer),
+    Bedrock(BedrockSniffer),
 }
 
 impl Meter {
@@ -307,6 +319,10 @@ impl Meter {
                 s.feed(&chunk);
                 chunk
             }
+            Meter::Bedrock(s) => {
+                s.feed(&chunk);
+                chunk
+            }
         }
     }
 
@@ -314,7 +330,7 @@ impl Meter {
     fn finish(&mut self) -> Bytes {
         match self {
             Meter::Chat(s) => s.finish(),
-            Meter::Anthropic(_) | Meter::Responses(_) => Bytes::new(),
+            Meter::Anthropic(_) | Meter::Responses(_) | Meter::Bedrock(_) => Bytes::new(),
         }
     }
 
@@ -323,27 +339,37 @@ impl Meter {
             Meter::Anthropic(s) => s.finalize(),
             Meter::Chat(s) => s.finalize(),
             Meter::Responses(s) => s.finalize(),
+            Meter::Bedrock(s) => s.finalize(),
         }
     }
 }
 
-/// Only successful responses are metered, so an upstream error page is
-/// never parsed as usage.
 /// Whether the response to this request is read for usage.
 pub fn is_metered(provider: &Provider, method: &Method, path: &str) -> bool {
     Dialect::of(provider, method, path).is_some()
 }
 
+/// Only successful responses are metered, so an upstream error page is
+/// never parsed as usage.
 fn meter_for(
     dialect: Option<Dialect>,
+    path: &str,
     status: StatusCode,
-    content_type: &str,
+    headers: &HeaderMap,
     usage_chunk: UsageChunk,
 ) -> Option<Meter> {
     if !status.is_success() {
         return None;
     }
+    let content_type = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
     Some(match dialect? {
+        Dialect::Bedrock(api) => {
+            let (_, model) = bedrock::route(path)?;
+            Meter::Bedrock(BedrockSniffer::new(api, model, content_type, headers))
+        }
         Dialect::Anthropic => Meter::Anthropic(Sniffer::new(content_type)),
         Dialect::Chat => Meter::Chat(ChatSniffer::new(content_type, usage_chunk)),
         Dialect::Responses => Meter::Responses(ResponsesSniffer::new(content_type)),
@@ -389,6 +415,16 @@ mod tests {
         let p = |kind| Provider::new("p", kind, "http://127.0.0.1:1", "k").unwrap();
         let post = Method::POST;
         assert!(is_metered(&p(Kind::Anthropic), &post, "v1/messages"));
+        let b = p(Kind::Bedrock);
+        assert!(is_metered(
+            &b,
+            &post,
+            "model/us.amazon.nova-micro-v1:0/converse"
+        ));
+        assert!(is_metered(&b, &post, "model/m/invoke-with-response-stream"));
+        assert!(is_metered(&b, &post, "openai/v1/chat/completions"));
+        assert!(!is_metered(&b, &post, "model/m/count-tokens"));
+        assert!(!is_metered(&b, &Method::GET, "model/m/converse"));
         for kind in [Kind::Xai, Kind::Azure] {
             let p = p(kind);
             assert!(is_metered(&p, &post, "v1/chat/completions"));

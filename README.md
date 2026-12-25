@@ -30,8 +30,9 @@ key_file = "~/.config/clavem/anthropic.key"
 
 `name` is the path prefix clients use. `kind` selects the wire dialect and
 decides which header carries the credential: `anthropic` (`x-api-key`),
-`xai` (`Authorization: Bearer`) or `azure` (`api-key`). Credentials are read
-from a file per instance, one line, key only.
+`xai` (`Authorization: Bearer`), `azure` (`api-key`) or `bedrock`
+(`Authorization: Bearer`, a Bedrock API key). Credentials are read from a
+file per instance, one line, key only.
 
 The same kind can appear more than once under different names, which is how
 you configure two Anthropic orgs or one Azure resource per region.
@@ -56,10 +57,14 @@ client = Anthropic(api_key="proxied", base_url="http://127.0.0.1:4567/anthropic"
 Usage is logged per request and totalled per provider and model, printed on
 graceful shutdown. Totals are in memory only and are lost on restart.
 
-Metered: Anthropic Messages on `anthropic`, and Chat Completions and the
-Responses API on `xai` and `azure`. Other paths are forwarded and logged
-without usage. Cached prompt tokens are counted as cache reads, not as
-input, for every provider.
+Metered: Anthropic Messages on `anthropic`; Chat Completions and the
+Responses API on `xai` and `azure`; Converse, InvokeModel, their streaming
+forms and Chat Completions on `bedrock`. Other paths are forwarded and
+logged without usage. Cached prompt tokens are counted as cache reads, not
+as input, for every provider.
+
+Bedrock responses do not name the model the request asked for, so its
+usage is recorded under the model id in the request path.
 
 A streamed Chat Completions response only reports usage when the request
 sets `stream_options.include_usage`. If a client leaves it out, clavem adds
