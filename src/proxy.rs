@@ -163,11 +163,16 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
         .unwrap_or("")
         .to_string();
     // Each provider has its own name for this header.
-    let request_id = ["request-id", "x-request-id", "x-amzn-requestid"]
-        .iter()
-        .find_map(|name| upstream.headers().get(*name))
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    let request_id = [
+        "request-id",
+        "x-request-id",
+        "x-amzn-requestid",
+        "x-typesafe-request-id",
+    ]
+    .iter()
+    .find_map(|name| upstream.headers().get(*name))
+    .and_then(|v| v.to_str().ok())
+    .map(str::to_string);
 
     let mut resp = Response::builder().status(status);
     if let Some(headers) = resp.headers_mut() {
@@ -277,7 +282,7 @@ impl Dialect {
             // The same instance can serve both APIs, so the path decides.
             // Only the creating POST is metered: fetching a stored
             // response again would count its usage twice.
-            Kind::Xai | Kind::Azure if method == Method::POST => {
+            Kind::Xai | Kind::Azure | Kind::Openai if method == Method::POST => {
                 if path.ends_with("chat/completions") {
                     Some(Dialect::Chat)
                 } else if path == "responses" || path.ends_with("/responses") {
@@ -293,7 +298,12 @@ impl Dialect {
                 None if path.ends_with("chat/completions") => Some(Dialect::Chat),
                 None => None,
             },
-            Kind::Xai | Kind::Azure | Kind::Bedrock => None,
+            // A decision comes back as one JSON object whose `model` and
+            // `usage` have the names the Messages API uses.
+            Kind::Typesafe if method == Method::POST && path.ends_with("systemone") => {
+                Some(Dialect::Anthropic)
+            }
+            Kind::Xai | Kind::Azure | Kind::Openai | Kind::Bedrock | Kind::Typesafe => None,
         }
     }
 }
@@ -425,7 +435,11 @@ mod tests {
         assert!(is_metered(&b, &post, "openai/v1/chat/completions"));
         assert!(!is_metered(&b, &post, "model/m/count-tokens"));
         assert!(!is_metered(&b, &Method::GET, "model/m/converse"));
-        for kind in [Kind::Xai, Kind::Azure] {
+        let t = p(Kind::Typesafe);
+        assert!(is_metered(&t, &post, "v1/systemone"));
+        assert!(!is_metered(&t, &post, "v1/other"));
+        assert!(!is_metered(&t, &Method::GET, "v1/systemone"));
+        for kind in [Kind::Xai, Kind::Azure, Kind::Openai] {
             let p = p(kind);
             assert!(is_metered(&p, &post, "v1/chat/completions"));
             assert!(is_metered(

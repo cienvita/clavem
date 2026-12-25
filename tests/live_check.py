@@ -44,7 +44,13 @@ REPO = Path(__file__).resolve().parent.parent
 DEFAULT_KEYS = REPO / "tests" / "live-keys.yml"
 EXAMPLE_KEYS = REPO / "tests" / "live-keys.example.yml"
 
-DEFAULT_MODELS = {"anthropic": "claude-haiku-4-5", "xai": "grok-3-mini"}
+DEFAULT_MODELS = {
+    "anthropic": "claude-haiku-4-5",
+    "xai": "grok-3-mini",
+    "typesafe": "jev-1.16.0",
+}
+# Kinds whose JSON answer carries `usage.input_tokens` and `output_tokens`.
+MESSAGES_SHAPED = ("anthropic", "typesafe")
 PROBE_TEXT = "say hi in 3 words"
 PROBE = [{"role": "user", "content": PROBE_TEXT}]
 
@@ -168,9 +174,54 @@ def build_targets(
                 )
             )
 
-    for name in keys:
-        if name not in ("anthropic", "xai", "azure"):
+    if (entry := section("typesafe")) is not None:
+        targets.append(
+            Target(
+                name="typesafe",
+                kind="typesafe",
+                base_url="https://api.typesafe.ai",
+                key=entry.get("key", ""),
+                path="/v1/systemone",
+                body={
+                    "model": model_for("typesafe", entry),
+                    "state": {"message": PROBE_TEXT},
+                    "questions": {
+                        "q": {"type": "noul", "instructions": "Is this message a greeting request?"}
+                    },
+                },
+                metered=True,
+                client_headers={"authorization": "Bearer placeholder"},
+            )
+        )
+
+    # Any other section is an OpenAI-compatible service under its own name.
+    for name, entry in keys.items():
+        if name in ("anthropic", "xai", "azure", "typesafe"):
+            continue
+        if not isinstance(entry, dict) or entry.get("kind") != "openai":
             skipped.append(f"{name}: no adapter for this kind yet")
+            continue
+        missing = [f for f in ("base_url", "model") if not entry.get(f)]
+        if missing or (entry := section(name)) is None:
+            if missing:
+                skipped.append(f"{name}: keys file is missing {', '.join(missing)}")
+            continue
+        model = models.get(name) or entry["model"]
+        targets.append(
+            Target(
+                name=name,
+                kind="openai",
+                base_url=entry["base_url"].rstrip("/"),
+                key=entry.get("key", ""),
+                path="/v1/chat/completions",
+                # Room for a model that reasons before it answers.
+                body={"model": model, "max_completion_tokens": 64, "messages": PROBE},
+                metered=True,
+                client_headers={"authorization": "Bearer placeholder"},
+                responses_path="/v1/responses",
+                responses_body={"model": model, "max_output_tokens": 512, "input": PROBE_TEXT},
+            )
+        )
 
     return targets, skipped
 
@@ -257,7 +308,7 @@ class Results:
 
 
 def check_unknown_provider(base: str, r: Results) -> None:
-    resp = httpx.post(f"{base}/openai/v1/chat/completions", json={}, timeout=10.0)
+    resp = httpx.post(f"{base}/no-such-provider/v1/chat/completions", json={}, timeout=10.0)
     if resp.status_code != 404:
         r.add("FAIL", "unknown prefix rejected", f"got {resp.status_code}")
         return
@@ -294,7 +345,7 @@ def check_forward(base: str, t: Target, r: Results) -> bool:
         return False
 
     r.add("PASS", f"{t.name} forward", f"200, {summarize(resp)}")
-    r.expect(t.name, "forward", body_usage(resp, "anthropic" if t.kind == "anthropic" else "chat"))
+    r.expect(t.name, "forward", body_usage(resp, "anthropic" if t.kind in MESSAGES_SHAPED else "chat"))
     return True
 
 
@@ -543,7 +594,7 @@ def run_checks(base: str, targets: list[Target], r: Results) -> None:
             continue
         if t.kind == "anthropic":
             check_stream(base, t, r)
-        else:
+        elif t.kind != "typesafe":
             check_chat_stream(base, t, r, ask_usage=False)
             check_chat_stream(base, t, r, ask_usage=True)
         if t.responses_path:

@@ -19,6 +19,10 @@ pub enum Kind {
     Azure,
     /// Amazon Bedrock, with a Bedrock API key.
     Bedrock,
+    /// Any service that speaks the OpenAI API with a bearer key.
+    Openai,
+    /// TypeSafe's decision model API.
+    Typesafe,
 }
 
 impl Kind {
@@ -28,6 +32,8 @@ impl Kind {
             Kind::Xai => "xai",
             Kind::Azure => "azure",
             Kind::Bedrock => "bedrock",
+            Kind::Openai => "openai",
+            Kind::Typesafe => "typesafe",
         }
     }
 }
@@ -98,7 +104,9 @@ impl Provider {
         for (cred, api_key) in creds {
             let raw = match kind {
                 Kind::Anthropic | Kind::Azure => api_key.to_string(),
-                Kind::Xai | Kind::Bedrock => format!("Bearer {api_key}"),
+                Kind::Xai | Kind::Bedrock | Kind::Openai | Kind::Typesafe => {
+                    format!("Bearer {api_key}")
+                }
             };
             let mut value = HeaderValue::from_str(&raw).with_context(|| {
                 format!(
@@ -121,7 +129,7 @@ impl Provider {
     fn auth_header(&self) -> HeaderName {
         HeaderName::from_static(match self.kind {
             Kind::Anthropic => "x-api-key",
-            Kind::Xai | Kind::Bedrock => "authorization",
+            Kind::Xai | Kind::Bedrock | Kind::Openai | Kind::Typesafe => "authorization",
             Kind::Azure => "api-key",
         })
     }

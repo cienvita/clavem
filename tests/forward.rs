@@ -150,6 +150,18 @@ async fn bedrock(req: Request) -> Response {
         .unwrap()
 }
 
+/// A decision model answer, in the shape TypeSafe's API returns.
+async fn decision(req: Request) -> Response {
+    let ok = req.headers().get("authorization").map(|v| v.as_bytes()) == Some(b"Bearer jev-real");
+    let body = json!({"model": "jev-1.16.0", "answers": {"q": {"type": "noul", "noul": 0.69}},
+        "usage": {"input_tokens": 284, "output_tokens": 20}});
+    Response::builder()
+        .status(if ok { 200 } else { 401 })
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap()
+}
+
 async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -177,6 +189,7 @@ impl Harness {
                 .route("/v1/quiet/chat/completions", axum::routing::post(chat))
                 .route("/openai/v1/responses", axum::routing::post(responses))
                 .route("/model/{id}/{op}", axum::routing::post(bedrock))
+                .route("/v1/systemone", axum::routing::post(decision))
                 .fallback(any(echo)),
         )
         .await;
@@ -186,6 +199,8 @@ impl Harness {
             Provider::new("xai", Kind::Xai, &upstream, "xai-real").unwrap(),
             Provider::new("azure-eu", Kind::Azure, &upstream, "azure-real").unwrap(),
             Provider::new("bedrock", Kind::Bedrock, &upstream, "bedrock-real").unwrap(),
+            Provider::new("hosted", Kind::Openai, &upstream, "hosted-real").unwrap(),
+            Provider::new("jev", Kind::Typesafe, &upstream, "jev-real").unwrap(),
             {
                 let mut quiet = Provider::new("quiet", Kind::Xai, &upstream, "xai-real").unwrap();
                 quiet.stream_usage = false;
@@ -480,4 +495,30 @@ async fn meters_bedrock_invoke_from_its_headers() {
         h.totals(),
         vec![("bedrock/some.model-v1:0".to_string(), 14, 6)]
     );
+}
+
+#[tokio::test]
+async fn meters_an_openai_compatible_provider() {
+    let h = Harness::start().await;
+    let (status, _) = h
+        .post(
+            "/hosted/v1/meter/chat/completions",
+            r#"{"model":"grok-3-mini"}"#,
+        )
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(h.totals(), vec![("hosted/grok-3-mini".to_string(), 20, 5)]);
+}
+
+#[tokio::test]
+async fn meters_a_decision_model_answer() {
+    let h = Harness::start().await;
+    let (status, body) = h
+        .post("/jev/v1/systemone", r#"{"model":"jev-1.16.0"}"#)
+        .await;
+    assert_eq!(
+        (status, body["answers"]["q"]["noul"].as_f64()),
+        (200, Some(0.69))
+    );
+    assert_eq!(h.totals(), vec![("jev/jev-1.16.0".to_string(), 284, 20)]);
 }

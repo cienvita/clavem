@@ -17,3 +17,15 @@ azure:
   endpoint: https://my-resource.openai.azure.com
   api_version: 2024-10-21
   deployment: my-deployment
+
+typesafe:
+  key: ...
+  model: jev-1.16.0
+
+# Any other section with `kind: openai` is checked as an OpenAI-compatible
+# service under its own name.
+hetzner:
+  kind: openai
+  key: ...
+  base_url: https://inference.hetzner.com
+  model: z-ai/glm-5.3-flash

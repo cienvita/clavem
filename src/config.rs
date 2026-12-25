@@ -306,10 +306,10 @@ mod tests {
 
     #[test]
     fn rejects_unknown_kind() {
-        let err = Config::parse(&SAMPLE.replace("kind = \"azure\"", "kind = \"openai\""))
+        let err = Config::parse(&SAMPLE.replace("kind = \"azure\"", "kind = \"gopher\""))
             .unwrap_err()
             .to_string();
-        assert!(err.contains("openai"), "{err}");
+        assert!(err.contains("gopher"), "{err}");
     }
 
     #[test]

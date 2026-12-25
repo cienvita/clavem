@@ -5,7 +5,8 @@ listen = "127.0.0.1:4567"
 
 # Each [[provider]] block is one instance. `name` is the path prefix
 # clients use; the rest of the path is forwarded to base_url verbatim.
-# `kind` picks the wire dialect: anthropic, xai, azure, bedrock.
+# `kind` picks the wire dialect: anthropic, xai, azure, bedrock, openai,
+# typesafe.
 
 [[provider]]
 name = "anthropic"
@@ -35,6 +36,20 @@ name = "bedrock"
 kind = "bedrock"
 base_url = "https://bedrock-runtime.us-east-1.amazonaws.com"
 key_file = "~/.config/clavem/bedrock.key"
+
+# `openai` is for any service with an OpenAI-compatible API and a bearer
+# key, so one instance per service.
+[[provider]]
+name = "hetzner"
+kind = "openai"
+base_url = "https://inference.hetzner.com"
+key_file = "~/.config/clavem/hetzner.key"
+
+[[provider]]
+name = "typesafe"
+kind = "typesafe"
+base_url = "https://api.typesafe.ai"
+key_file = "~/.config/clavem/typesafe.key"
 
 # A provider can hold more than one credential. `key_file` above is
 # shorthand for one named "default", which is the one used unless an

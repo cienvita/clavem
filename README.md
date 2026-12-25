@@ -29,10 +29,18 @@ key_file = "~/.config/clavem/anthropic.key"
 ```
 
 `name` is the path prefix clients use. `kind` selects the wire dialect and
-decides which header carries the credential: `anthropic` (`x-api-key`),
-`xai` (`Authorization: Bearer`), `azure` (`api-key`) or `bedrock`
-(`Authorization: Bearer`, a Bedrock API key). Credentials are read from a
-file per instance, one line, key only.
+decides which header carries the credential:
+
+| kind | credential header | for |
+|---|---|---|
+| `anthropic` | `x-api-key` | the Anthropic API |
+| `xai` | `Authorization: Bearer` | the xAI API |
+| `azure` | `api-key` | Azure OpenAI |
+| `bedrock` | `Authorization: Bearer` | Amazon Bedrock, with a Bedrock API key |
+| `openai` | `Authorization: Bearer` | OpenAI, and any service with an OpenAI-compatible API |
+| `typesafe` | `Authorization: Bearer` | TypeSafe's decision model API |
+
+Credentials are read from a file per instance, one line, key only.
 
 The same kind can appear more than once under different names, which is how
 you configure two Anthropic orgs or one Azure resource per region.
@@ -58,9 +66,10 @@ Usage is logged per request and totalled per provider and model, printed on
 graceful shutdown. Totals are in memory only and are lost on restart.
 
 Metered: Anthropic Messages on `anthropic`; Chat Completions and the
-Responses API on `xai` and `azure`; Converse, InvokeModel, their streaming
-forms and Chat Completions on `bedrock`. Other paths are forwarded and
-logged without usage. Cached prompt tokens are counted as cache reads, not
+Responses API on `xai`, `azure` and `openai`; Converse, InvokeModel, their
+streaming forms and Chat Completions on `bedrock`; decisions
+(`v1/systemone`) on `typesafe`. Other paths are forwarded and logged
+without usage. Cached prompt tokens are counted as cache reads, not
 as input, for every provider.
 
 Bedrock responses do not name the model the request asked for, so its
