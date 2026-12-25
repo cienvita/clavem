@@ -48,6 +48,15 @@ pub struct ProviderConfig {
     pub key_file: Option<PathBuf>,
     #[serde(default, rename = "credential")]
     pub credentials: Vec<CredentialConfig>,
+    /// For OpenAI-shaped kinds: add `stream_options.include_usage` to
+    /// streaming Chat Completions requests that lack it, so they can be
+    /// metered. Turn off for an upstream that rejects the field.
+    #[serde(default = "default_true")]
+    pub stream_usage: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl ProviderConfig {

@@ -4,15 +4,16 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use async_stream::stream;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::response::Response;
 use axum::routing::any;
 use futures_util::StreamExt;
-use http::StatusCode;
+use http::{Method, StatusCode};
 use tracing::{error, info};
 
 use crate::hooks::{Hooks, NoHooks, RequestHead, UsageRecord};
+use crate::openai::{ChatSniffer, ResponsesSniffer, UsageChunk, prepare_chat_body};
 use crate::provider::{Kind, Provider, Registry, path_is_canonical, strip_response_headers};
 use crate::usage::{Metered, Sniffer, Tokens, Totals};
 
@@ -130,6 +131,17 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
         );
     }
 
+    // Hooks saw the body as the client sent it. What goes upstream may
+    // differ by the one field that makes a stream report its usage.
+    let dialect = Dialect::of(&provider, &parts.method, &rest);
+    let (body_bytes, usage_chunk) = match dialect {
+        Some(Dialect::Chat) if provider.stream_usage => match prepare_chat_body(&body_bytes) {
+            Some((rewritten, mode)) => (rewritten, mode),
+            None => (body_bytes, UsageChunk::Forward),
+        },
+        _ => (body_bytes, UsageChunk::Forward),
+    };
+
     let url = provider.upstream_url(&rest, parts.uri.query());
     info!("{} {path} -> {url} (credential {credential})", parts.method);
 
@@ -167,7 +179,7 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
     // tokens were still generated and billed upstream, so they are still
     // recorded.
     let mut guard = RecordOnDrop {
-        sniff: sniffer_for(&provider, status, &content_type),
+        sniff: meter_for(dialect, status, &content_type, usage_chunk),
         state: state.clone(),
         ctx: Some(ctx),
         provider: provider.clone(),
@@ -181,10 +193,21 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
     let body_stream = stream! {
         let mut up = upstream.bytes_stream();
         while let Some(item) = up.next().await {
-            if let (Some(s), Ok(b)) = (guard.sniff.as_mut(), &item) {
-                s.feed(b);
+            match (guard.sniff.as_mut(), item) {
+                (Some(s), Ok(b)) => {
+                    let out = s.feed(b);
+                    if !out.is_empty() {
+                        yield Ok(out);
+                    }
+                }
+                (_, item) => yield item,
             }
-            yield item;
+        }
+        if let Some(s) = guard.sniff.as_mut() {
+            let rest = s.finish();
+            if !rest.is_empty() {
+                yield Ok(rest);
+            }
         }
         drop(guard);
     };
@@ -193,7 +216,7 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
 }
 
 struct RecordOnDrop<H: Hooks> {
-    sniff: Option<Sniffer>,
+    sniff: Option<Meter>,
     state: Arc<AppState<H>>,
     ctx: Option<H::Ctx>,
     provider: Arc<Provider>,
@@ -207,7 +230,7 @@ struct RecordOnDrop<H: Hooks> {
 
 impl<H: Hooks> Drop for RecordOnDrop<H> {
     fn drop(&mut self) {
-        let Some(m) = self.sniff.take().and_then(Sniffer::finalize) else {
+        let Some(m) = self.sniff.take().and_then(Meter::finalize) else {
             return;
         };
         // Recording must not panic inside drop, so a poisoned lock is
@@ -234,16 +257,92 @@ impl<H: Hooks> Drop for RecordOnDrop<H> {
     }
 }
 
-/// Only successful responses are metered, and only for kinds that have a
-/// sniffer.
-fn sniffer_for(provider: &Provider, status: StatusCode, content_type: &str) -> Option<Sniffer> {
+/// The wire dialect of one request, which decides how its response
+/// reports usage. `None` means clavem forwards it without metering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    Anthropic,
+    Chat,
+    Responses,
+}
+
+impl Dialect {
+    fn of(provider: &Provider, method: &Method, path: &str) -> Option<Dialect> {
+        match provider.kind {
+            Kind::Anthropic => Some(Dialect::Anthropic),
+            // The same instance can serve both APIs, so the path decides.
+            // Only the creating POST is metered: fetching a stored
+            // response again would count its usage twice.
+            Kind::Xai | Kind::Azure if method == Method::POST => {
+                if path.ends_with("chat/completions") {
+                    Some(Dialect::Chat)
+                } else if path == "responses" || path.ends_with("/responses") {
+                    Some(Dialect::Responses)
+                } else {
+                    None
+                }
+            }
+            Kind::Xai | Kind::Azure => None,
+        }
+    }
+}
+
+/// One response's usage sniffer, whatever its dialect.
+enum Meter {
+    Anthropic(Sniffer),
+    Chat(ChatSniffer),
+    Responses(ResponsesSniffer),
+}
+
+impl Meter {
+    /// Takes a piece of the upstream body, returns what the client gets.
+    fn feed(&mut self, chunk: Bytes) -> Bytes {
+        match self {
+            Meter::Anthropic(s) => {
+                s.feed(&chunk);
+                chunk
+            }
+            Meter::Chat(s) => s.feed(chunk),
+            Meter::Responses(s) => {
+                s.feed(&chunk);
+                chunk
+            }
+        }
+    }
+
+    /// Anything held back that still has to reach the client.
+    fn finish(&mut self) -> Bytes {
+        match self {
+            Meter::Chat(s) => s.finish(),
+            Meter::Anthropic(_) | Meter::Responses(_) => Bytes::new(),
+        }
+    }
+
+    fn finalize(self) -> Option<Metered> {
+        match self {
+            Meter::Anthropic(s) => s.finalize(),
+            Meter::Chat(s) => s.finalize(),
+            Meter::Responses(s) => s.finalize(),
+        }
+    }
+}
+
+/// Only successful responses are metered, so an upstream error page is
+/// never parsed as usage.
+fn meter_for(
+    dialect: Option<Dialect>,
+    status: StatusCode,
+    content_type: &str,
+    usage_chunk: UsageChunk,
+) -> Option<Meter> {
     if !status.is_success() {
         return None;
     }
-    match provider.kind {
-        Kind::Anthropic => Some(Sniffer::new(content_type)),
-        Kind::Xai | Kind::Azure => None,
-    }
+    Some(match dialect? {
+        Dialect::Anthropic => Meter::Anthropic(Sniffer::new(content_type)),
+        Dialect::Chat => Meter::Chat(ChatSniffer::new(content_type, usage_chunk)),
+        Dialect::Responses => Meter::Responses(ResponsesSniffer::new(content_type)),
+    })
 }
 
 fn report_request(provider: &str, m: &Metered, grand: &Tokens) {

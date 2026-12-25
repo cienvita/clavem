@@ -71,6 +71,58 @@ async fn slow_sse() -> Response {
         .unwrap()
 }
 
+/// An OpenAI-shaped Chat Completions upstream. A streamed answer only
+/// ends with a usage chunk when the request asked for one, as upstreams
+/// do, and its first chunk says whether it was asked.
+async fn chat(req: Request) -> Response {
+    let body = axum::body::to_bytes(req.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let v: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    let usage = json!({"prompt_tokens": 30, "completion_tokens": 5, "total_tokens": 35,
+                       "prompt_tokens_details": {"cached_tokens": 10}});
+    if v["stream"] != true {
+        return axum::response::IntoResponse::into_response(Json(
+            json!({"model": "grok-3-mini", "choices": [], "usage": usage}),
+        ));
+    }
+    let asked = v["stream_options"]["include_usage"] == true;
+    let mut events = vec![
+        json!({"model": "grok-3-mini", "usage": null,
+               "choices": [{"delta": {"content": format!("asked={asked}")}}]}),
+        json!({"model": "grok-3-mini", "usage": null,
+               "choices": [{"delta": {"content": " bye"}}]}),
+    ];
+    if asked {
+        events.push(json!({"model": "grok-3-mini", "choices": [], "usage": usage}));
+    }
+    let mut out = String::new();
+    for e in events {
+        out.push_str(&format!("data: {e}\n\n"));
+    }
+    out.push_str("data: [DONE]\n\n");
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(axum::body::Body::from(out))
+        .unwrap()
+}
+
+/// A Responses API upstream: usage arrives in the closing event.
+async fn responses() -> Response {
+    let out = format!(
+        "event: response.created\ndata: {}\n\nevent: response.output_text.delta\ndata: {}\n\nevent: response.completed\ndata: {}\n\n",
+        json!({"type": "response.created", "response": {"model": "gpt-5"}}),
+        json!({"type": "response.output_text.delta", "delta": "hi"}),
+        json!({"type": "response.completed", "response": {"model": "gpt-5",
+            "usage": {"input_tokens": 50, "output_tokens": 20, "total_tokens": 70,
+                      "input_tokens_details": {"cached_tokens": 40}}}}),
+    );
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(axum::body::Body::from(out))
+        .unwrap()
+}
+
 async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -94,6 +146,9 @@ impl Harness {
             axum::Router::new()
                 .route("/sse", get(sse))
                 .route("/slow-sse", get(slow_sse))
+                .route("/v1/meter/chat/completions", axum::routing::post(chat))
+                .route("/v1/quiet/chat/completions", axum::routing::post(chat))
+                .route("/openai/v1/responses", axum::routing::post(responses))
                 .fallback(any(echo)),
         )
         .await;
@@ -102,6 +157,11 @@ impl Harness {
             Provider::new("anthropic", Kind::Anthropic, &upstream, "sk-ant-real").unwrap(),
             Provider::new("xai", Kind::Xai, &upstream, "xai-real").unwrap(),
             Provider::new("azure-eu", Kind::Azure, &upstream, "azure-real").unwrap(),
+            {
+                let mut quiet = Provider::new("quiet", Kind::Xai, &upstream, "xai-real").unwrap();
+                quiet.stream_usage = false;
+                quiet
+            },
         ])));
         let base = serve(app(state.clone())).await;
         Harness {
@@ -109,6 +169,26 @@ impl Harness {
             state,
             client: reqwest::Client::new(),
         }
+    }
+
+    /// The raw response body, once the stream has ended and been metered.
+    async fn post_text(&self, path: &str, body: &str) -> String {
+        let resp = self
+            .client
+            .post(format!("{}{path}", self.base))
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let text = resp.text().await.unwrap();
+        // Recording happens as the response body is dropped.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self.totals().is_empty() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        text
     }
 
     async fn post(&self, path: &str, body: &str) -> (u16, Value) {
@@ -213,10 +293,80 @@ async fn meters_streaming_responses() {
 }
 
 #[tokio::test]
-async fn openai_shaped_kinds_are_not_metered_yet() {
+async fn openai_shaped_paths_without_a_sniffer_are_not_metered() {
     let h = Harness::start().await;
-    h.post("/xai/v1/chat/completions", "{}").await;
+    h.post("/xai/v1/embeddings", "{}").await;
     assert!(h.totals().is_empty());
+}
+
+#[tokio::test]
+async fn meters_chat_completions_json() {
+    let h = Harness::start().await;
+    let (status, _) = h
+        .post(
+            "/xai/v1/meter/chat/completions",
+            r#"{"model":"grok-3-mini"}"#,
+        )
+        .await;
+    assert_eq!(status, 200);
+    // 30 prompt tokens of which 10 cached: 20 input, 10 cache read.
+    assert_eq!(h.totals(), vec![("xai/grok-3-mini".to_string(), 20, 5)]);
+    assert_eq!(
+        h.state.totals.lock().unwrap().by_model["xai/grok-3-mini"].cache_read,
+        10
+    );
+}
+
+#[tokio::test]
+async fn streaming_chat_is_metered_without_the_client_asking() {
+    let h = Harness::start().await;
+    let body = h
+        .post_text(
+            "/xai/v1/meter/chat/completions",
+            r#"{"model":"grok-3-mini","stream":true}"#,
+        )
+        .await;
+    // The upstream was asked for usage on the client's behalf...
+    assert!(body.contains("asked=true"), "{body}");
+    // ...and the client sees the stream it would have got without clavem.
+    assert!(!body.contains("prompt_tokens"), "{body}");
+    assert!(body.contains(" bye"), "{body}");
+    assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
+    assert_eq!(h.totals(), vec![("xai/grok-3-mini".to_string(), 20, 5)]);
+}
+
+#[tokio::test]
+async fn streaming_chat_keeps_the_usage_chunk_for_a_client_that_asked() {
+    let h = Harness::start().await;
+    let body = h
+        .post_text(
+            "/xai/v1/meter/chat/completions",
+            r#"{"stream":true,"stream_options":{"include_usage":true}}"#,
+        )
+        .await;
+    assert!(body.contains("prompt_tokens"), "{body}");
+    assert!(body.ends_with("data: [DONE]\n\n"), "{body}");
+    assert_eq!(h.totals(), vec![("xai/grok-3-mini".to_string(), 20, 5)]);
+}
+
+#[tokio::test]
+async fn stream_usage_off_leaves_the_request_alone() {
+    let h = Harness::start().await;
+    let body = h
+        .post_text("/quiet/v1/quiet/chat/completions", r#"{"stream":true}"#)
+        .await;
+    assert!(body.contains("asked=false"), "{body}");
+    // No usage arrived, so the stream is recorded as partial: output is
+    // one token per content chunk, input unknown.
+    assert_eq!(h.totals(), vec![("quiet/grok-3-mini".to_string(), 0, 2)]);
+}
+
+#[tokio::test]
+async fn meters_responses_api_streams() {
+    let h = Harness::start().await;
+    let body = h.post_text("/azure-eu/openai/v1/responses", "{}").await;
+    assert!(body.contains("response.completed"), "{body}");
+    assert_eq!(h.totals(), vec![("azure-eu/gpt-5".to_string(), 10, 20)]);
 }
 
 #[tokio::test]

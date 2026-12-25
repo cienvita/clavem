@@ -266,7 +266,7 @@ fn read_usage(v: &Value) -> Tokens {
     }
 }
 
-fn find_event_boundary(buf: &[u8]) -> Option<usize> {
+pub(crate) fn find_event_boundary(buf: &[u8]) -> Option<usize> {
     let mut i = 0;
     while i + 1 < buf.len() {
         if buf[i] == b'\n' && buf[i + 1] == b'\n' {

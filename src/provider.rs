@@ -67,6 +67,8 @@ pub struct Provider {
     pub base_url: String,
     /// Credential name -> header value, built once at startup.
     credentials: BTreeMap<String, HeaderValue>,
+    /// See `ProviderConfig::stream_usage`.
+    pub stream_usage: bool,
 }
 
 impl Provider {
@@ -109,6 +111,7 @@ impl Provider {
             kind,
             base_url: base_url.into().trim_end_matches('/').to_string(),
             credentials,
+            stream_usage: true,
         })
     }
 
@@ -250,12 +253,14 @@ impl Registry {
                 })?;
                 keys.push((cred, key));
             }
-            providers.push(Provider::with_credentials(
+            let mut provider = Provider::with_credentials(
                 &p.name,
                 p.kind,
                 &p.base_url,
                 keys.iter().map(|(c, k)| (c.as_str(), k.as_str())),
-            )?);
+            )?;
+            provider.stream_usage = p.stream_usage;
+            providers.push(provider);
         }
         Ok(Registry::new(providers))
     }

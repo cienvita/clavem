@@ -114,7 +114,7 @@ def build_targets(
                 key=entry.get("key", ""),
                 path="/v1/chat/completions",
                 body={"model": model_for("xai", entry), "max_tokens": 16, "messages": PROBE},
-                metered=False,
+                metered=True,
                 client_headers={"authorization": "Bearer placeholder"},
             )
         )
@@ -141,7 +141,7 @@ def build_targets(
                         "max_completion_tokens": 16,
                         "messages": PROBE,
                     },
-                    metered=False,
+                    metered=True,
                     client_headers={"api-key": "placeholder"},
                 )
             )

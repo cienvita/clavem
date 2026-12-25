@@ -56,10 +56,22 @@ client = Anthropic(api_key="proxied", base_url="http://127.0.0.1:4567/anthropic"
 Usage is logged per request and totalled per provider and model, printed on
 graceful shutdown. Totals are in memory only and are lost on restart.
 
-Metering currently covers the Anthropic dialect. Requests to `xai` and
-`azure` are forwarded and logged but not metered, because OpenAI-shaped
-streaming only reports usage when the request asks for it and the adapter
-that handles that is not written yet.
+Metered: Anthropic Messages on `anthropic`, and Chat Completions and the
+Responses API on `xai` and `azure`. Other paths are forwarded and logged
+without usage. Cached prompt tokens are counted as cache reads, not as
+input, for every provider.
+
+A streamed Chat Completions response only reports usage when the request
+sets `stream_options.include_usage`. If a client leaves it out, clavem adds
+it on the way up and removes the extra usage chunk on the way back, so the
+client sees the stream it asked for. This is the one case where a request
+body is changed. Set `stream_usage = false` on a provider whose upstream
+rejects the field (Azure API versions before `2024-09-01-preview`); its
+streamed requests are then recorded as partial, with output tokens as a
+lower bound.
+
+A stream that ends early, for example because the client hung up, is also
+recorded as partial.
 
 clavem does not authenticate its clients. Bind it to localhost, or put it
 behind a reverse proxy that does.
