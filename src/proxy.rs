@@ -130,7 +130,7 @@ async fn do_forward(state: Arc<AppState>, req: Request) -> Result<Response> {
 }
 
 /// Only successful responses are metered, and only for kinds that have a
-/// sniffer. OpenAI-shaped and per-request metering land with phase 2.
+/// sniffer.
 fn sniffer_for(provider: &Provider, status: StatusCode, content_type: &str) -> Option<Sniffer> {
     if !status.is_success() {
         return None;

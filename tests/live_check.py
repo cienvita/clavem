@@ -357,7 +357,7 @@ def check_metering(
             extra = f" ({len(seen)} recorded)" if len(seen) > 2 else ""
             r.add("PASS", f"{t.name} metering", shown + extra)
         elif seen:
-            r.add("FAIL", f"{t.name} metering", f"metered but phase 1 has no sniffer: {seen}")
+            r.add("FAIL", f"{t.name} metering", f"metered but this kind has no sniffer: {seen}")
         else:
             r.add("PASS", f"{t.name} metering", "not metered yet, as expected")
 

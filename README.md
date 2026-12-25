@@ -7,8 +7,7 @@ token usage on the way back.
 There is no format translation between providers: each client speaks its
 provider's native wire format, so only `base_url` changes.
 
-Early. Routing and usage accounting work; virtual keys, pricing, budgets,
-persistence and the admin UI do not exist yet.
+Early. Routing and usage accounting work. Usage totals are kept in memory.
 
 ## Build
 
@@ -62,8 +61,8 @@ Metering currently covers the Anthropic dialect. Requests to `xai` and
 streaming only reports usage when the request asks for it and the adapter
 that handles that is not written yet.
 
-Virtual keys do not exist, so clavem does not authenticate its clients.
-Bind it to localhost, or put it behind a reverse proxy that does.
+clavem does not authenticate its clients. Bind it to localhost, or put it
+behind a reverse proxy that does.
 
 ## Tests
 
