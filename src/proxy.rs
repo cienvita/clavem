@@ -329,6 +329,11 @@ impl Meter {
 
 /// Only successful responses are metered, so an upstream error page is
 /// never parsed as usage.
+/// Whether the response to this request is read for usage.
+pub fn is_metered(provider: &Provider, method: &Method, path: &str) -> bool {
+    Dialect::of(provider, method, path).is_some()
+}
+
 fn meter_for(
     dialect: Option<Dialect>,
     status: StatusCode,
@@ -373,4 +378,29 @@ pub fn error_response(status: StatusCode, kind: &str, message: &str) -> Response
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .expect("static error response is valid")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn metering_follows_the_kind_and_the_path() {
+        let p = |kind| Provider::new("p", kind, "http://127.0.0.1:1", "k").unwrap();
+        let post = Method::POST;
+        assert!(is_metered(&p(Kind::Anthropic), &post, "v1/messages"));
+        for kind in [Kind::Xai, Kind::Azure] {
+            let p = p(kind);
+            assert!(is_metered(&p, &post, "v1/chat/completions"));
+            assert!(is_metered(
+                &p,
+                &post,
+                "openai/deployments/d/chat/completions"
+            ));
+            assert!(is_metered(&p, &post, "v1/responses"));
+            assert!(!is_metered(&p, &Method::GET, "v1/responses/resp_1"));
+            assert!(!is_metered(&p, &post, "v1/embeddings"));
+            assert!(!is_metered(&p, &post, "v1/images/generations"));
+        }
+    }
 }

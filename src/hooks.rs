@@ -25,6 +25,15 @@ pub struct RequestHead<'a> {
     pub headers: &'a HeaderMap,
 }
 
+impl RequestHead<'_> {
+    /// Whether clavem reads usage from the response to this request. A
+    /// request that is not metered is forwarded and never reaches
+    /// [`Hooks::record`], whatever it cost upstream.
+    pub fn is_metered(&self) -> bool {
+        crate::proxy::is_metered(self.provider, self.method, self.path)
+    }
+}
+
 /// One metered upstream response.
 pub struct UsageRecord {
     pub provider: Arc<Provider>,
