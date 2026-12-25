@@ -73,6 +73,10 @@ pub struct Sniffer {
     json_buf: Vec<u8>,
     model: Option<String>,
     tokens: Tokens,
+    /// Content deltas seen, used as a floor for output tokens when the
+    /// stream ends before `message_delta` reports the real count.
+    deltas: u64,
+    saw_message_delta: bool,
 }
 
 impl Sniffer {
@@ -84,6 +88,8 @@ impl Sniffer {
             json_buf: Vec::new(),
             model: None,
             tokens: Tokens::default(),
+            deltas: 0,
+            saw_message_delta: false,
         }
     }
 
@@ -107,8 +113,15 @@ impl Sniffer {
             let t = read_usage(u);
             return Some((model, t));
         }
-        // With no message_delta the message_start usage stands as-is.
-        let model = self.model.take().unwrap_or_else(|| "unknown".into());
+        // A stream that never reached message_start carried no usage.
+        let model = self.model.take()?;
+        // Output tokens only arrive in message_delta. A stream cut off
+        // before it (an upstream error, or the client hanging up) is
+        // recorded with at least one output token per content delta seen,
+        // which is a lower bound on what upstream billed.
+        if !self.saw_message_delta {
+            self.tokens.output = self.tokens.output.max(self.deltas);
+        }
         Some((model, self.tokens))
     }
 
@@ -143,7 +156,9 @@ impl Sniffer {
                     self.tokens = t;
                 }
             }
+            "content_block_delta" => self.deltas += 1,
             "message_delta" => {
+                self.saw_message_delta = true;
                 if let Some(u) = json.pointer("/usage") {
                     let t = read_usage(u);
                     if t.input > 0 {
@@ -190,4 +205,58 @@ fn find_event_boundary(buf: &[u8]) -> Option<usize> {
         i += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    fn sse(events: &[(&str, Value)]) -> Bytes {
+        let mut s = String::new();
+        for (e, d) in events {
+            s.push_str(&format!("event: {e}\ndata: {d}\n\n"));
+        }
+        Bytes::from(s)
+    }
+
+    #[test]
+    fn stream_cut_before_message_delta_counts_deltas() {
+        let mut s = Sniffer::new("text/event-stream");
+        s.feed(&sse(&[
+            (
+                "message_start",
+                json!({"message": {"model": "m", "usage": {"input_tokens": 12, "output_tokens": 1}}}),
+            ),
+            ("content_block_delta", json!({"delta": {"text": "a"}})),
+            ("content_block_delta", json!({"delta": {"text": "b"}})),
+            ("content_block_delta", json!({"delta": {"text": "c"}})),
+        ]));
+        let (model, t) = s.finalize().unwrap();
+        assert_eq!(model, "m");
+        assert_eq!((t.input, t.output), (12, 3));
+    }
+
+    #[test]
+    fn complete_stream_uses_reported_output() {
+        let mut s = Sniffer::new("text/event-stream");
+        s.feed(&sse(&[
+            (
+                "message_start",
+                json!({"message": {"model": "m", "usage": {"input_tokens": 1, "output_tokens": 1}}}),
+            ),
+            ("content_block_delta", json!({"delta": {"text": "a"}})),
+            ("content_block_delta", json!({"delta": {"text": "b"}})),
+            ("message_delta", json!({"usage": {"output_tokens": 1}})),
+        ]));
+        let (_, t) = s.finalize().unwrap();
+        assert_eq!(t.output, 1);
+    }
+
+    #[test]
+    fn stream_without_message_start_records_nothing() {
+        let mut s = Sniffer::new("text/event-stream");
+        s.feed(&sse(&[("ping", json!({}))]));
+        assert!(s.finalize().is_none());
+    }
 }

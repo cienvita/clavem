@@ -107,26 +107,46 @@ async fn do_forward(state: Arc<AppState>, req: Request) -> Result<Response> {
         strip_response_headers(headers);
     }
 
-    let mut sniff = sniffer_for(&provider, status, &content_type);
-    let state = state.clone();
-    let provider_name = provider.name.clone();
+    // The guard records on drop. When a client disconnects, hyper drops
+    // this stream mid-loop and nothing after the loop would run; the
+    // tokens were still generated and billed upstream, so they are still
+    // recorded.
+    let mut guard = RecordOnDrop {
+        sniff: sniffer_for(&provider, status, &content_type),
+        state: state.clone(),
+        provider: provider.name.clone(),
+    };
     let body_stream = stream! {
         let mut up = upstream.bytes_stream();
         while let Some(item) = up.next().await {
-            if let (Some(s), Ok(b)) = (sniff.as_mut(), &item) {
+            if let (Some(s), Ok(b)) = (guard.sniff.as_mut(), &item) {
                 s.feed(b);
             }
             yield item;
         }
-        // A client that disconnects mid-stream ends the loop early; we
-        // still record whatever the sniffer saw.
-        if let Some((model, t)) = sniff.and_then(Sniffer::finalize) {
-            let grand = state.totals.lock().unwrap().record(&provider_name, &model, &t);
-            report_request(&provider_name, &model, &t, &grand);
-        }
+        drop(guard);
     };
 
     Ok(resp.body(Body::from_stream(body_stream))?)
+}
+
+struct RecordOnDrop {
+    sniff: Option<Sniffer>,
+    state: Arc<AppState>,
+    provider: String,
+}
+
+impl Drop for RecordOnDrop {
+    fn drop(&mut self) {
+        if let Some((model, t)) = self.sniff.take().and_then(Sniffer::finalize) {
+            // Recording must not panic inside drop, so a poisoned lock is
+            // used as-is: the totals are plain counters.
+            let mut totals = self.state.totals.lock().unwrap_or_else(|e| e.into_inner());
+            let grand = totals.record(&self.provider, &model, &t);
+            drop(totals);
+            report_request(&self.provider, &model, &t, &grand);
+        }
+    }
 }
 
 /// Only successful responses are metered, and only for kinds that have a
