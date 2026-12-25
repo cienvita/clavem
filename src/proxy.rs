@@ -12,7 +12,7 @@ use http::StatusCode;
 use tracing::{error, info};
 
 use crate::provider::{Kind, Provider, Registry, path_is_canonical, strip_response_headers};
-use crate::usage::{Sniffer, Tokens, Totals};
+use crate::usage::{Metered, Sniffer, Tokens, Totals};
 
 /// Cap on a buffered client request body. Bodies are read whole because
 /// adapters need to inspect and (for some kinds) rewrite them.
@@ -150,13 +150,13 @@ struct RecordOnDrop {
 
 impl Drop for RecordOnDrop {
     fn drop(&mut self) {
-        if let Some((model, t)) = self.sniff.take().and_then(Sniffer::finalize) {
+        if let Some(m) = self.sniff.take().and_then(Sniffer::finalize) {
             // Recording must not panic inside drop, so a poisoned lock is
             // used as-is: the totals are plain counters.
             let mut totals = self.state.totals.lock().unwrap_or_else(|e| e.into_inner());
-            let grand = totals.record(&self.provider, &model, &t);
+            let grand = totals.record(&self.provider, &m.model, &m.tokens);
             drop(totals);
-            report_request(&self.provider, &model, &t, &grand);
+            report_request(&self.provider, &m, &grand);
         }
     }
 }
@@ -173,13 +173,16 @@ fn sniffer_for(provider: &Provider, status: StatusCode, content_type: &str) -> O
     }
 }
 
-fn report_request(provider: &str, model: &str, t: &Tokens, grand: &Tokens) {
+fn report_request(provider: &str, m: &Metered, grand: &Tokens) {
+    let t = &m.tokens;
     info!(
-        "[{provider}/{model}] in={} out={} cache_create={} cache_read={} | total in={} out={} cache_create={} cache_read={}",
+        "[{provider}/{}] in={} out={} cache_create={} cache_read={}{} | total in={} out={} cache_create={} cache_read={}",
+        m.model,
         t.input,
         t.output,
         t.cache_create,
         t.cache_read,
+        if m.partial { " partial" } else { "" },
         grand.input,
         grand.output,
         grand.cache_create,
