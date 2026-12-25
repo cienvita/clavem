@@ -5,4 +5,5 @@ pub mod openai;
 pub mod provider;
 pub mod proxy;
 pub mod signal;
+pub mod tavily;
 pub mod usage;

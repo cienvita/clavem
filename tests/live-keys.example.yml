@@ -22,6 +22,9 @@ typesafe:
   key: ...
   model: jev-1.16.0
 
+tavily:
+  key: tvly-...
+
 # Any other section with `kind: openai` is checked as an OpenAI-compatible
 # service under its own name.
 hetzner:

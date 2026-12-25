@@ -162,6 +162,16 @@ async fn decision(req: Request) -> Response {
         .unwrap()
 }
 
+/// A Tavily search: credits only when the request asks for them. Echoes
+/// the query so a test can see the body arrived intact.
+async fn search(Json(body): Json<Value>) -> Json<Value> {
+    let mut out = json!({"query": body["query"], "results": []});
+    if body["include_usage"] == true {
+        out["usage"] = json!({"credits": 2});
+    }
+    Json(out)
+}
+
 async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -190,6 +200,7 @@ impl Harness {
                 .route("/openai/v1/responses", axum::routing::post(responses))
                 .route("/model/{id}/{op}", axum::routing::post(bedrock))
                 .route("/v1/systemone", axum::routing::post(decision))
+                .route("/search", axum::routing::post(search))
                 .fallback(any(echo)),
         )
         .await;
@@ -201,6 +212,7 @@ impl Harness {
             Provider::new("bedrock", Kind::Bedrock, &upstream, "bedrock-real").unwrap(),
             Provider::new("hosted", Kind::Openai, &upstream, "hosted-real").unwrap(),
             Provider::new("jev", Kind::Typesafe, &upstream, "jev-real").unwrap(),
+            Provider::new("tavily", Kind::Tavily, &upstream, "tvly-real").unwrap(),
             {
                 let mut quiet = Provider::new("quiet", Kind::Xai, &upstream, "xai-real").unwrap();
                 quiet.stream_usage = false;
@@ -521,4 +533,14 @@ async fn meters_a_decision_model_answer() {
         (200, Some(0.69))
     );
     assert_eq!(h.totals(), vec![("jev/jev-1.16.0".to_string(), 284, 20)]);
+}
+
+#[tokio::test]
+async fn meters_tavily_credits_without_the_client_asking() {
+    let h = Harness::start().await;
+    let (status, body) = h.post("/tavily/search", r#"{"query":"rust axum"}"#).await;
+    assert_eq!((status, body["query"].as_str()), (200, Some("rust axum")));
+    let t = h.state.totals.lock().unwrap();
+    assert_eq!(t.by_model["tavily/search"].credits, 2);
+    assert_eq!(t.by_model["tavily/search"].total(), 0);
 }

@@ -16,6 +16,7 @@ use crate::bedrock::{self, BedrockSniffer};
 use crate::hooks::{Hooks, NoHooks, RequestHead, UsageRecord};
 use crate::openai::{ChatSniffer, ResponsesSniffer, UsageChunk, prepare_chat_body};
 use crate::provider::{Kind, Provider, Registry, path_is_canonical, strip_response_headers};
+use crate::tavily::{self, TavilySniffer};
 use crate::usage::{Metered, Sniffer, Tokens, Totals};
 
 /// Cap on a buffered client request body. Bodies are read whole because
@@ -140,6 +141,10 @@ async fn do_forward<H: Hooks>(state: Arc<AppState<H>>, req: Request) -> Result<R
             Some((rewritten, mode)) => (rewritten, mode),
             None => (body_bytes, UsageChunk::Forward),
         },
+        Some(Dialect::Tavily(_)) if provider.stream_usage => (
+            tavily::prepare_body(&body_bytes).unwrap_or(body_bytes),
+            UsageChunk::Forward,
+        ),
         _ => (body_bytes, UsageChunk::Forward),
     };
 
@@ -273,6 +278,8 @@ enum Dialect {
     Chat,
     Responses,
     Bedrock(bedrock::Api),
+    /// A Tavily endpoint, by name.
+    Tavily(&'static str),
 }
 
 impl Dialect {
@@ -303,7 +310,13 @@ impl Dialect {
             Kind::Typesafe if method == Method::POST && path.ends_with("systemone") => {
                 Some(Dialect::Anthropic)
             }
-            Kind::Xai | Kind::Azure | Kind::Openai | Kind::Bedrock | Kind::Typesafe => None,
+            Kind::Tavily if method == Method::POST => tavily::endpoint(path).map(Dialect::Tavily),
+            Kind::Xai
+            | Kind::Azure
+            | Kind::Openai
+            | Kind::Bedrock
+            | Kind::Typesafe
+            | Kind::Tavily => None,
         }
     }
 }
@@ -314,6 +327,7 @@ enum Meter {
     Chat(ChatSniffer),
     Responses(ResponsesSniffer),
     Bedrock(BedrockSniffer),
+    Tavily(TavilySniffer),
 }
 
 impl Meter {
@@ -333,6 +347,10 @@ impl Meter {
                 s.feed(&chunk);
                 chunk
             }
+            Meter::Tavily(s) => {
+                s.feed(&chunk);
+                chunk
+            }
         }
     }
 
@@ -340,7 +358,9 @@ impl Meter {
     fn finish(&mut self) -> Bytes {
         match self {
             Meter::Chat(s) => s.finish(),
-            Meter::Anthropic(_) | Meter::Responses(_) | Meter::Bedrock(_) => Bytes::new(),
+            Meter::Anthropic(_) | Meter::Responses(_) | Meter::Bedrock(_) | Meter::Tavily(_) => {
+                Bytes::new()
+            }
         }
     }
 
@@ -350,6 +370,7 @@ impl Meter {
             Meter::Chat(s) => s.finalize(),
             Meter::Responses(s) => s.finalize(),
             Meter::Bedrock(s) => s.finalize(),
+            Meter::Tavily(s) => s.finalize(),
         }
     }
 }
@@ -376,6 +397,7 @@ fn meter_for(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     Some(match dialect? {
+        Dialect::Tavily(endpoint) => Meter::Tavily(TavilySniffer::new(endpoint)),
         Dialect::Bedrock(api) => {
             let (_, model) = bedrock::route(path)?;
             Meter::Bedrock(BedrockSniffer::new(api, model, content_type, headers))
@@ -389,12 +411,17 @@ fn meter_for(
 fn report_request(provider: &str, m: &Metered, grand: &Tokens) {
     let t = &m.tokens;
     info!(
-        "[{provider}/{}] in={} out={} cache_create={} cache_read={}{} | total in={} out={} cache_create={} cache_read={}",
+        "[{provider}/{}] in={} out={} cache_create={} cache_read={}{}{} | total in={} out={} cache_create={} cache_read={}",
         m.model,
         t.input,
         t.output,
         t.cache_create,
         t.cache_read,
+        if t.credits > 0 {
+            format!(" credits={}", t.credits)
+        } else {
+            String::new()
+        },
         if m.partial { " partial" } else { "" },
         grand.input,
         grand.output,
@@ -435,6 +462,10 @@ mod tests {
         assert!(is_metered(&b, &post, "openai/v1/chat/completions"));
         assert!(!is_metered(&b, &post, "model/m/count-tokens"));
         assert!(!is_metered(&b, &Method::GET, "model/m/converse"));
+        let tv = p(Kind::Tavily);
+        assert!(is_metered(&tv, &post, "search"));
+        assert!(!is_metered(&tv, &post, "research"));
+        assert!(!is_metered(&tv, &Method::GET, "usage"));
         let t = p(Kind::Typesafe);
         assert!(is_metered(&t, &post, "v1/systemone"));
         assert!(!is_metered(&t, &post, "v1/other"));

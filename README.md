@@ -39,6 +39,7 @@ decides which header carries the credential:
 | `bedrock` | `Authorization: Bearer` | Amazon Bedrock, with a Bedrock API key |
 | `openai` | `Authorization: Bearer` | OpenAI, and any service with an OpenAI-compatible API |
 | `typesafe` | `Authorization: Bearer` | TypeSafe's decision model API |
+| `tavily` | `Authorization: Bearer` | the Tavily search API |
 
 Credentials are read from a file per instance, one line, key only.
 
@@ -68,8 +69,8 @@ graceful shutdown. Totals are in memory only and are lost on restart.
 Metered: Anthropic Messages on `anthropic`; Chat Completions and the
 Responses API on `xai`, `azure` and `openai`; Converse, InvokeModel, their
 streaming forms and Chat Completions on `bedrock`; decisions
-(`v1/systemone`) on `typesafe`. Other paths are forwarded and logged
-without usage. Cached prompt tokens are counted as cache reads, not
+(`v1/systemone`) on `typesafe`; search, extract, crawl and map on `tavily`,
+in credits. Other paths are forwarded and logged without usage. Cached prompt tokens are counted as cache reads, not
 as input, for every provider.
 
 Bedrock responses do not name the model the request asked for, so its
@@ -78,11 +79,16 @@ usage is recorded under the model id in the request path.
 A streamed Chat Completions response only reports usage when the request
 sets `stream_options.include_usage`. If a client leaves it out, clavem adds
 it on the way up and removes the extra usage chunk on the way back, so the
-client sees the stream it asked for. This is the one case where a request
-body is changed. Set `stream_usage = false` on a provider whose upstream
-rejects the field (Azure API versions before `2024-09-01-preview`); its
-streamed requests are then recorded as partial, with output tokens as a
-lower bound.
+client sees the stream it asked for. Set `stream_usage = false` on a
+provider whose upstream rejects the field (Azure API versions before
+`2024-09-01-preview`); its streamed requests are then recorded as partial,
+with output tokens as a lower bound.
+
+Tavily likewise reports credits only when the request sets
+`include_usage`, so clavem adds that too; the response then has a `usage`
+object the client may not have asked for. `stream_usage = false` turns
+this off as well, and Tavily requests are then not metered. These are the
+only two cases where a request body is changed.
 
 A stream that ends early, for example because the client hung up, is also
 recorded as partial.

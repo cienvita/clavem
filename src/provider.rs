@@ -23,6 +23,8 @@ pub enum Kind {
     Openai,
     /// TypeSafe's decision model API.
     Typesafe,
+    /// The Tavily search API.
+    Tavily,
 }
 
 impl Kind {
@@ -34,6 +36,7 @@ impl Kind {
             Kind::Bedrock => "bedrock",
             Kind::Openai => "openai",
             Kind::Typesafe => "typesafe",
+            Kind::Tavily => "tavily",
         }
     }
 }
@@ -104,7 +107,7 @@ impl Provider {
         for (cred, api_key) in creds {
             let raw = match kind {
                 Kind::Anthropic | Kind::Azure => api_key.to_string(),
-                Kind::Xai | Kind::Bedrock | Kind::Openai | Kind::Typesafe => {
+                Kind::Xai | Kind::Bedrock | Kind::Openai | Kind::Typesafe | Kind::Tavily => {
                     format!("Bearer {api_key}")
                 }
             };
@@ -129,7 +132,9 @@ impl Provider {
     fn auth_header(&self) -> HeaderName {
         HeaderName::from_static(match self.kind {
             Kind::Anthropic => "x-api-key",
-            Kind::Xai | Kind::Bedrock | Kind::Openai | Kind::Typesafe => "authorization",
+            Kind::Xai | Kind::Bedrock | Kind::Openai | Kind::Typesafe | Kind::Tavily => {
+                "authorization"
+            }
             Kind::Azure => "api-key",
         })
     }

@@ -54,8 +54,8 @@ MESSAGES_SHAPED = ("anthropic", "typesafe")
 PROBE_TEXT = "say hi in 3 words"
 PROBE = [{"role": "user", "content": PROBE_TEXT}]
 
-# (input, output, cache_read) as clavem should record them.
-Usage = tuple[int, int, int]
+# (input, output, cache_read, credits) as clavem should record them.
+Usage = tuple[int, int, int, int]
 
 
 @dataclass
@@ -194,9 +194,25 @@ def build_targets(
             )
         )
 
+    # One search, one credit. The request does not ask for usage, so a
+    # recorded credit shows the gateway asked for it.
+    if (entry := section("tavily")) is not None:
+        targets.append(
+            Target(
+                name="tavily",
+                kind="tavily",
+                base_url="https://api.tavily.com",
+                key=entry.get("key", ""),
+                path="/search",
+                body={"query": "what is an api gateway", "max_results": 1},
+                metered=True,
+                client_headers={"authorization": "Bearer placeholder"},
+            )
+        )
+
     # Any other section is an OpenAI-compatible service under its own name.
     for name, entry in keys.items():
-        if name in ("anthropic", "xai", "azure", "typesafe"):
+        if name in ("anthropic", "xai", "azure", "typesafe", "tavily"):
             continue
         if not isinstance(entry, dict) or entry.get("kind") != "openai":
             skipped.append(f"{name}: no adapter for this kind yet")
@@ -345,27 +361,31 @@ def check_forward(base: str, t: Target, r: Results) -> bool:
         return False
 
     r.add("PASS", f"{t.name} forward", f"200, {summarize(resp)}")
-    r.expect(t.name, "forward", body_usage(resp, "anthropic" if t.kind in MESSAGES_SHAPED else "chat"))
+    dialect = "anthropic" if t.kind in MESSAGES_SHAPED else "credits" if t.kind == "tavily" else "chat"
+    r.expect(t.name, "forward", body_usage(resp, dialect))
     return True
 
 
 def expected_usage(u: dict, dialect: str) -> Usage:
     """What clavem should record for a usage object the client received."""
+    if dialect == "credits":
+        return (0, 0, 0, u.get("credits", 0))
     if dialect == "anthropic":
         return (
             u.get("input_tokens", 0),
             u.get("output_tokens", 0),
             u.get("cache_read_input_tokens") or 0,
+            0,
         )
     if dialect == "chat":
         prompt = u.get("prompt_tokens", 0)
         cached = min((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0, prompt)
         # Some providers count reasoning tokens outside completion_tokens.
         out = max(u.get("completion_tokens", 0), u.get("total_tokens", 0) - prompt)
-        return (prompt - cached, out, cached)
+        return (prompt - cached, out, cached, 0)
     inp = u.get("input_tokens", 0)
     cached = min((u.get("input_tokens_details") or {}).get("cached_tokens") or 0, inp)
-    return (inp - cached, u.get("output_tokens", 0), cached)
+    return (inp - cached, u.get("output_tokens", 0), cached, 0)
 
 
 def body_usage(resp: httpx.Response, dialect: str) -> Usage | None:
@@ -403,6 +423,8 @@ def summarize(resp: httpx.Response) -> str:
     model = body.get("model", "?")
     if "input_tokens" in usage:
         return f"model={model} in={usage['input_tokens']} out={usage['output_tokens']}"
+    if "credits" in usage:
+        return f"credits={usage['credits']}"
     if "prompt_tokens" in usage:
         return f"model={model} prompt={usage['prompt_tokens']} completion={usage.get('completion_tokens')}"
     return f"model={model}"
@@ -536,7 +558,8 @@ def check_responses(base: str, t: Target, r: Results, stream: bool) -> None:
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 METER_LINE = re.compile(
     r"\[(?P<provider>[A-Za-z0-9_-]+)/(?P<model>[^\]\s]+)\] in=(?P<in>\d+) out=(?P<out>\d+)"
-    r" cache_create=\d+ cache_read=(?P<cache_read>\d+)(?P<partial> partial)? \|"
+    r" cache_create=\d+ cache_read=(?P<cache_read>\d+)(?: credits=(?P<credits>\d+))?"
+    r"(?P<partial> partial)? \|"
 )
 
 
@@ -552,7 +575,12 @@ def check_metering(log: str | None, targets: list[Target], r: Results) -> None:
     for m in METER_LINE.finditer(ANSI.sub("", log)):
         metered.setdefault(m.group("provider"), []).append((
             m.group("model"),
-            (int(m.group("in")), int(m.group("out")), int(m.group("cache_read"))),
+            (
+                int(m.group("in")),
+                int(m.group("out")),
+                int(m.group("cache_read")),
+                int(m.group("credits") or 0),
+            ),
             m.group("partial") is not None,
         ))
 
@@ -575,16 +603,18 @@ def check_metering(log: str | None, targets: list[Target], r: Results) -> None:
         for (label, want), (model, got, partial) in zip(expected, seen[-len(expected):]):
             name = f"{t.name} metering: {label}"
             detail = f"{model} in={got[0]} out={got[1]} cache_read={got[2]}"
+            if got[3]:
+                detail = f"{model} credits={got[3]}"
             if partial:
                 r.add("FAIL", name, f"{detail}, recorded as partial")
-            elif want is None and got[0] > 0:
+            elif want is None and (got[0] > 0 or got[3] > 0):
                 r.add("PASS", name, f"{detail} (usage not shown to the client)")
             elif want is None:
-                r.add("FAIL", name, f"{detail}, no input tokens recorded")
+                r.add("FAIL", name, f"{detail}, nothing recorded")
             elif want == got:
                 r.add("PASS", name, detail)
             else:
-                r.add("FAIL", name, f"{detail}, client saw in={want[0]} out={want[1]} cache_read={want[2]}")
+                r.add("FAIL", name, f"{detail}, client saw {want}")
 
 
 def run_checks(base: str, targets: list[Target], r: Results) -> None:
@@ -594,7 +624,7 @@ def run_checks(base: str, targets: list[Target], r: Results) -> None:
             continue
         if t.kind == "anthropic":
             check_stream(base, t, r)
-        elif t.kind != "typesafe":
+        elif t.kind not in ("typesafe", "tavily"):
             check_chat_stream(base, t, r, ask_usage=False)
             check_chat_stream(base, t, r, ask_usage=True)
         if t.responses_path:

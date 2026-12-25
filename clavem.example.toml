@@ -6,7 +6,7 @@ listen = "127.0.0.1:4567"
 # Each [[provider]] block is one instance. `name` is the path prefix
 # clients use; the rest of the path is forwarded to base_url verbatim.
 # `kind` picks the wire dialect: anthropic, xai, azure, bedrock, openai,
-# typesafe.
+# typesafe, tavily.
 
 [[provider]]
 name = "anthropic"
@@ -50,6 +50,12 @@ name = "typesafe"
 kind = "typesafe"
 base_url = "https://api.typesafe.ai"
 key_file = "~/.config/clavem/typesafe.key"
+
+[[provider]]
+name = "tavily"
+kind = "tavily"
+base_url = "https://api.tavily.com"
+key_file = "~/.config/clavem/tavily.key"
 
 # A provider can hold more than one credential. `key_file` above is
 # shorthand for one named "default", which is the one used unless an

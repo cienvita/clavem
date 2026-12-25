@@ -13,6 +13,9 @@ pub struct Tokens {
     pub cache_write_5m: u64,
     pub cache_write_1h: u64,
     pub web_search_requests: u64,
+    /// Provider credits, for services billed per request and not per
+    /// token. Not part of `total`.
+    pub credits: u64,
 }
 
 impl Tokens {
@@ -24,6 +27,7 @@ impl Tokens {
         self.cache_write_5m += other.cache_write_5m;
         self.cache_write_1h += other.cache_write_1h;
         self.web_search_requests += other.web_search_requests;
+        self.credits += other.credits;
     }
 
     /// All tokens in and out, cached or not.
@@ -84,23 +88,19 @@ impl Totals {
         }
         println!("clavem totals ({} requests):", self.requests);
         println!(
-            "  {:<40} {:>10} {:>10} {:>14} {:>12}",
-            "provider/model", "input", "output", "cache_create", "cache_read"
+            "  {:<40} {:>10} {:>10} {:>14} {:>12} {:>8}",
+            "provider/model", "input", "output", "cache_create", "cache_read", "credits"
         );
-        for (model, t) in &self.by_model {
+        let row = |name: &str, t: &Tokens| {
             println!(
-                "  {:<40} {:>10} {:>10} {:>14} {:>12}",
-                model, t.input, t.output, t.cache_create, t.cache_read
+                "  {:<40} {:>10} {:>10} {:>14} {:>12} {:>8}",
+                name, t.input, t.output, t.cache_create, t.cache_read, t.credits
             );
+        };
+        for (model, t) in &self.by_model {
+            row(model, t);
         }
-        println!(
-            "  {:<40} {:>10} {:>10} {:>14} {:>12}",
-            "TOTAL",
-            self.grand.input,
-            self.grand.output,
-            self.grand.cache_create,
-            self.grand.cache_read
-        );
+        row("TOTAL", &self.grand);
     }
 }
 
@@ -263,6 +263,7 @@ fn read_usage(v: &Value) -> Tokens {
         cache_write_5m: w5,
         cache_write_1h: w1,
         web_search_requests: n("/server_tool_use/web_search_requests"),
+        credits: 0,
     }
 }
 
@@ -321,6 +322,7 @@ mod tests {
                 cache_write_5m: 10,
                 cache_write_1h: 20,
                 web_search_requests: 2,
+                credits: 0,
             }
         );
         assert_eq!(m.usage_str("inference_geo"), Some("us"));
