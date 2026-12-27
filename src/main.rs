@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
         addr.set_port(port);
     }
 
-    let state = Arc::new(AppState::new(registry));
+    let state = Arc::new(AppState::new(registry, &config.server)?);
     let listener = tokio::net::TcpListener::bind(addr).await?;
     info!("clavem listening on http://{addr}");
     for p in state.registry.providers() {

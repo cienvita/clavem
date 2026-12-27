@@ -6,6 +6,7 @@ use axum::Json;
 use axum::extract::Request;
 use axum::response::Response;
 use axum::routing::{any, get};
+use clavem::config::Server;
 use clavem::provider::{Kind, Provider, Registry};
 use clavem::proxy::{AppState, app};
 use serde_json::{Value, json};
@@ -191,6 +192,10 @@ impl Harness {
     /// Three provider instances, all pointing at one mock upstream, so the
     /// per-kind credential handling is what varies between them.
     async fn start() -> Harness {
+        Harness::start_with(Server::default()).await
+    }
+
+    async fn start_with(server: Server) -> Harness {
         let upstream = serve(
             axum::Router::new()
                 .route("/sse", get(sse))
@@ -205,7 +210,7 @@ impl Harness {
         )
         .await;
 
-        let state = Arc::new(AppState::new(Registry::new(vec![
+        let registry = Registry::new(vec![
             Provider::new("anthropic", Kind::Anthropic, &upstream, "sk-ant-real").unwrap(),
             Provider::new("xai", Kind::Xai, &upstream, "xai-real").unwrap(),
             Provider::new("azure-eu", Kind::Azure, &upstream, "azure-real").unwrap(),
@@ -218,7 +223,8 @@ impl Harness {
                 quiet.stream_usage = false;
                 quiet
             },
-        ])));
+        ]);
+        let state = Arc::new(AppState::new(registry, &server).unwrap());
         let base = serve(app(state.clone())).await;
         Harness {
             base,
@@ -442,6 +448,35 @@ async fn client_disconnect_mid_stream_is_still_metered() {
     );
     // Hang up while upstream is still generating.
     drop(resp);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while h.totals().is_empty() && std::time::Instant::now() < deadline {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        h.totals(),
+        vec![("anthropic/claude-haiku-4-5".to_string(), 70, 1)]
+    );
+}
+
+#[tokio::test]
+async fn a_silent_upstream_is_cut_off_and_still_metered() {
+    let h = Harness::start_with(Server {
+        idle_timeout_secs: 1,
+        ..Server::default()
+    })
+    .await;
+    let started = std::time::Instant::now();
+    let mut resp = h
+        .client
+        .get(format!("{}/anthropic/slow-sse", h.base))
+        .send()
+        .await
+        .unwrap();
+    resp.chunk().await.unwrap().unwrap();
+    // The client sees a broken stream, not a clean end.
+    assert!(resp.chunk().await.is_err());
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while h.totals().is_empty() && std::time::Instant::now() < deadline {

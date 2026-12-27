@@ -33,6 +33,13 @@ pub struct CredentialConfig {
 pub struct Server {
     #[serde(default = "default_listen")]
     pub listen: SocketAddr,
+    /// Limit on opening a connection to an upstream.
+    #[serde(default = "default_connect_timeout")]
+    pub connect_timeout_secs: u64,
+    /// Limit on an upstream sending nothing, which includes the wait for
+    /// a response to start. A stream that keeps sending is never cut off.
+    #[serde(default = "default_idle_timeout")]
+    pub idle_timeout_secs: u64,
 }
 
 /// A provider instance: the same kind can appear several times under
@@ -78,8 +85,20 @@ impl Default for Server {
     fn default() -> Self {
         Self {
             listen: default_listen(),
+            connect_timeout_secs: default_connect_timeout(),
+            idle_timeout_secs: default_idle_timeout(),
         }
     }
+}
+
+fn default_connect_timeout() -> u64 {
+    10
+}
+
+/// Long, because a response that is not streamed is silent until the
+/// whole answer has been generated.
+fn default_idle_timeout() -> u64 {
+    600
 }
 
 fn default_listen() -> SocketAddr {
@@ -143,6 +162,9 @@ impl Config {
     fn validate(&self) -> Result<()> {
         if self.providers.is_empty() {
             bail!("no providers configured; add at least one [[provider]] block");
+        }
+        if self.server.connect_timeout_secs == 0 || self.server.idle_timeout_secs == 0 {
+            bail!("server.connect_timeout_secs and server.idle_timeout_secs must be positive");
         }
         let mut seen = HashSet::new();
         for p in &self.providers {
@@ -270,6 +292,26 @@ mod tests {
         )
         .unwrap();
         assert_eq!(c.server.listen.to_string(), DEFAULT_LISTEN);
+    }
+
+    #[test]
+    fn timeouts_have_defaults_and_cannot_be_zero() {
+        let c = Config::parse(SAMPLE).unwrap();
+        assert_eq!(c.server.connect_timeout_secs, 10);
+        assert_eq!(c.server.idle_timeout_secs, 600);
+
+        let set = |line: &str| {
+            Config::parse(&SAMPLE.replace("[server]", &format!("[server]\n        {line}")))
+        };
+        assert_eq!(
+            set("idle_timeout_secs = 30")
+                .unwrap()
+                .server
+                .idle_timeout_secs,
+            30
+        );
+        let err = set("connect_timeout_secs = 0").unwrap_err().to_string();
+        assert!(err.contains("must be positive"), "{err}");
     }
 
     #[test]

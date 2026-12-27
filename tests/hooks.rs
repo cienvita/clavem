@@ -7,6 +7,7 @@ use axum::extract::Request;
 use axum::response::Response;
 use axum::routing::any;
 use bytes::Bytes;
+use clavem::config::Server;
 use clavem::hooks::{Hooks, RequestHead, UsageRecord};
 use clavem::provider::{Kind, Provider, Registry};
 use clavem::proxy::{AppState, app, error_response};
@@ -109,10 +110,12 @@ impl Harness {
             [("default", "key-default"), ("alt", "key-alt")],
         )
         .unwrap();
-        let state = Arc::new(AppState::with_hooks(
+        let state = AppState::with_hooks(
             Registry::new(vec![provider]),
+            &Server::default(),
             hooks.clone(),
-        ));
+        );
+        let state = Arc::new(state.unwrap());
         Harness {
             base: serve(app(state)).await,
             hooks,

@@ -2,6 +2,11 @@
 
 [server]
 listen = "127.0.0.1:4567"
+# Seconds to wait for a connection to an upstream, and for an upstream that
+# has gone silent. The second covers the wait for a response that is not
+# streamed, so keep it longer than the longest such answer.
+# connect_timeout_secs = 10
+# idle_timeout_secs = 600
 
 # Each [[provider]] block is one instance. `name` is the path prefix
 # clients use; the rest of the path is forwarded to base_url verbatim.

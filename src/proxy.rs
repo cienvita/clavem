@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use async_stream::stream;
@@ -13,6 +13,7 @@ use http::{HeaderMap, Method, StatusCode};
 use tracing::{error, info};
 
 use crate::bedrock::{self, BedrockSniffer};
+use crate::config::Server;
 use crate::hooks::{Hooks, NoHooks, RequestHead, UsageRecord};
 use crate::openai::{ChatSniffer, ResponsesSniffer, UsageChunk, prepare_chat_body};
 use crate::provider::{Kind, Provider, Registry, path_is_canonical, strip_response_headers};
@@ -30,20 +31,30 @@ pub struct AppState<H: Hooks = NoHooks> {
     pub hooks: H,
 }
 
+/// The client for upstream calls, with the timeouts from the config. There
+/// is no limit on a whole request, since a stream may run for long.
+fn upstream_client(server: &Server) -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(server.connect_timeout_secs))
+        .read_timeout(Duration::from_secs(server.idle_timeout_secs))
+        .build()
+        .context("building the upstream client")
+}
+
 impl AppState {
-    pub fn new(registry: Registry) -> AppState {
-        AppState::with_hooks(registry, NoHooks)
+    pub fn new(registry: Registry, server: &Server) -> Result<AppState> {
+        AppState::with_hooks(registry, server, NoHooks)
     }
 }
 
 impl<H: Hooks> AppState<H> {
-    pub fn with_hooks(registry: Registry, hooks: H) -> AppState<H> {
-        AppState {
-            client: reqwest::Client::new(),
+    pub fn with_hooks(registry: Registry, server: &Server, hooks: H) -> Result<AppState<H>> {
+        Ok(AppState {
+            client: upstream_client(server)?,
             registry,
             totals: Mutex::new(Totals::default()),
             hooks,
-        }
+        })
     }
 }
 
