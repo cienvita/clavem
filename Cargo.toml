@@ -1,25 +1,17 @@
-[package]
-name = "clavem"
-version = "0.4.0"
-edition = "2024"
-license = "MIT OR Apache-2.0"
-description = "AI API gateway that forwards to upstream providers and records token usage."
-repository = "https://github.com/cienvita/clavem"
-publish = false
+[workspace]
+resolver = "3"
+members = ["crates/*"]
 
-[dependencies]
+[workspace.package]
+version = "0.5.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/cienvita/clavem"
+
+[workspace.dependencies]
+clavem-core = { path = "crates/clavem-core", version = "0.5.0" }
 anyhow = "1"
-async-stream = "0.3"
 axum = "0.8"
-base64 = "0.22"
-bytes = "1"
-clap = { version = "4", features = ["derive"] }
-futures-util = "0.3"
-http = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
-toml = "0.9"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }

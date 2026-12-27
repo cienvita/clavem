@@ -1,4 +1,4 @@
-//! Extension points for programs that embed clavem as a library.
+//! Extension points for programs that embed the proxy.
 //!
 //! The proxy calls a [`Hooks`] implementation at fixed points of each
 //! request. The `clavem` binary uses [`NoHooks`], which admits everything
@@ -70,7 +70,7 @@ pub trait Hooks: Send + Sync + 'static {
     /// Runs once the body is buffered. Returns the name of the provider
     /// credential to send upstream; see [`Provider::first_credential`]
     /// for the usual choice. Naming a credential the provider does not
-    /// have fails the request with a 500.
+    /// have fails the request with a 502.
     fn authorize(
         &self,
         ctx: &Self::Ctx,

@@ -6,9 +6,9 @@ use axum::Json;
 use axum::extract::Request;
 use axum::response::Response;
 use axum::routing::{any, get};
-use clavem::config::Server;
-use clavem::provider::{Kind, Provider, Registry};
-use clavem::proxy::{AppState, app};
+use clavem_core::config::Server;
+use clavem_core::provider::{Kind, Provider, Registry};
+use clavem_core::proxy::{AppState, app};
 use serde_json::{Value, json};
 
 /// Echoes what the upstream received, with an Anthropic-shaped `model` and

@@ -5,10 +5,10 @@ use anyhow::Result;
 use clap::Parser;
 use tracing::info;
 
-use clavem::config::{Config, expand_tilde};
-use clavem::provider::Registry;
-use clavem::proxy::{AppState, app};
-use clavem::signal::shutdown;
+use clavem_core::config::{Config, expand_tilde};
+use clavem_core::provider::Registry;
+use clavem_core::proxy::{AppState, app};
+use clavem_core::signal::shutdown;
 
 #[derive(Parser, Debug)]
 #[command(version, about = "AI API gateway with token accounting")]
@@ -29,7 +29,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "clavem=info".into()),
+                .unwrap_or_else(|_| "clavem=info,clavem_core=info".into()),
         )
         .init();
 

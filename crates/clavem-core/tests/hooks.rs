@@ -7,10 +7,10 @@ use axum::extract::Request;
 use axum::response::Response;
 use axum::routing::any;
 use bytes::Bytes;
-use clavem::config::Server;
-use clavem::hooks::{Hooks, RequestHead, UsageRecord};
-use clavem::provider::{Kind, Provider, Registry};
-use clavem::proxy::{AppState, app, error_response};
+use clavem_core::config::Server;
+use clavem_core::hooks::{Hooks, RequestHead, UsageRecord};
+use clavem_core::provider::{Kind, Provider, Registry};
+use clavem_core::proxy::{AppState, app, error_response};
 use http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 

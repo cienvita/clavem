@@ -1,0 +1,25 @@
+[package]
+name = "clavem-core"
+description = "The proxy behind clavem, an AI API gateway: provider routing, credential swapping and token usage metering, as a library."
+keywords = ["ai", "llm", "gateway", "proxy", "anthropic"]
+categories = ["web-programming::http-server"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+async-stream = "0.3"
+axum.workspace = true
+base64 = "0.22"
+bytes = "1"
+futures-util = "0.3"
+http = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio.workspace = true
+toml = "0.9"
+tracing.workspace = true

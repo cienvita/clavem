@@ -10,7 +10,7 @@ use crate::config::{Config, DEFAULT_CREDENTIAL, read_key_file};
 const ANTHROPIC_VERSION: &str = "2023-06-01";
 
 /// Wire dialect of a provider. Decides which header carries the upstream
-/// credential, and (later) which usage sniffer applies.
+/// credential, and which usage sniffer applies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -196,7 +196,7 @@ impl Provider {
 }
 
 impl Provider {
-    /// Headers for the first credential, as used in open mode.
+    /// Headers for the first credential, as used when no hook picks one.
     pub fn upstream_headers(&self, from_client: &HeaderMap) -> HeaderMap {
         self.upstream_headers_with(from_client, self.first_credential())
     }

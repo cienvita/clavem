@@ -1,0 +1,20 @@
+[package]
+name = "clavem"
+description = "AI API gateway that forwards to upstream providers and records token usage."
+readme = "../../README.md"
+keywords = ["ai", "llm", "gateway", "proxy", "anthropic"]
+categories = ["command-line-utilities", "web-programming::http-server"]
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+clap = { version = "4", features = ["derive"] }
+clavem-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }

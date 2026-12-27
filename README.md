@@ -9,15 +9,17 @@ provider's native wire format, so only `base_url` changes.
 
 Early. Routing and usage accounting work. Usage totals are kept in memory.
 
-## Build
+## Install
 
 ```sh
-cargo build --release
+cargo install clavem
 ```
+
+Or build a checkout with `cargo build --release`.
 
 ## Configure
 
-Copy `clavem.example.toml` to `~/.config/clavem/clavem.toml` and edit it.
+Copy [`clavem.example.toml`](https://github.com/cienvita/clavem/blob/main/clavem.example.toml) to `~/.config/clavem/clavem.toml` and edit it.
 Each `[[provider]]` block is one upstream instance:
 
 ```toml
@@ -98,19 +100,21 @@ behind a reverse proxy that does.
 
 ## Embedding
 
-clavem is also a library. A program that wants to decide who may call,
-which upstream credential a request uses, or what happens to the usage
-figures implements `clavem::hooks::Hooks` and passes it to
-`AppState::with_hooks`. The hooks run before the request body is read,
-after it is buffered, on the response headers, and once per metered
-response. `tests/hooks.rs` is a small worked example. The interface is
-not stable yet.
+The proxy is also a library, the `clavem-core` crate. A program that wants
+to decide who may call, which upstream credential a request uses, or what
+happens to the usage figures implements `clavem_core::hooks::Hooks` and
+passes it to `AppState::with_hooks`. The hooks run before the request body
+is read, after it is buffered, on the response headers, and once per
+metered response. `crates/clavem-core/tests/hooks.rs` in the
+repository is a small worked example. The interface is not stable yet.
 
 A provider can hold several credentials, as `[[provider.credential]]`
 blocks; `clavem.example.toml` shows the shape. The `clavem` binary always
 uses the one named `default`.
 
 ## Tests
+
+From a checkout of the [repository](https://github.com/cienvita/clavem):
 
 ```sh
 cargo test
