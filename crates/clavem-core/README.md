@@ -12,6 +12,13 @@ worked example.
 
 The interface is not stable yet.
 
+## How it was written
+
+Much of clavem was written by AI models, using Anthropic's Claude Code,
+under human direction. A person sets the goals, makes the decisions and is
+responsible for the result. It is tested with unit and integration tests,
+and with manual checks against real provider APIs.
+
 ## License
 
 MIT or Apache-2.0, at your option.
