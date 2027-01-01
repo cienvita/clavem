@@ -2,7 +2,8 @@
 
 > **Experimental.** This project is an experiment. Do not rely on it in
 > production or for any other work that matters: it may have serious bugs
-> and can change in incompatible ways at any time.
+> and can change in incompatible ways at any time. See the
+> [stability stages](https://github.com/cienvita/.github/blob/main/STABILITY.md).
 
 The library behind [clavem](https://github.com/cienvita/clavem), an AI API
 gateway. It routes requests to providers, swaps in the real credential,
