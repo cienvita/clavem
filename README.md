@@ -1,5 +1,9 @@
 # clavem
 
+[![stability: experimental](https://img.shields.io/badge/stability-experimental-orange)](https://github.com/cienvita/.github/blob/main/STABILITY.md)
+[![crates.io](https://img.shields.io/crates/v/clavem.svg)](https://crates.io/crates/clavem)
+[![license](https://img.shields.io/crates/l/clavem.svg)](#license)
+
 > **Experimental.** This project is an experiment. Do not rely on it in
 > production or for any other work that matters: it may have serious bugs
 > and can change in incompatible ways at any time. See the
