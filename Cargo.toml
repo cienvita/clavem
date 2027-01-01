@@ -3,14 +3,14 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/cienvita/clavem"
 
 [workspace.dependencies]
-clavem-core = { path = "crates/clavem-core", version = "0.5.0" }
+clavem-core = { path = "crates/clavem-core", version = "0.5.1" }
 anyhow = "1"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal"] }
