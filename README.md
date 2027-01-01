@@ -1,5 +1,9 @@
 # clavem
 
+> **Experimental.** This project is an experiment. Do not rely on it in
+> production or for any other work that matters: it may have serious bugs
+> and can change in incompatible ways at any time.
+
 An AI API gateway. Clients point their existing SDK at clavem, clavem holds
 the real provider credentials, forwards the request unchanged, and records
 token usage on the way back.
